@@ -1,5 +1,7 @@
+import hashlib
+
 import pytest
-from mock.content import BLOCK_SIZE, iter_content, read_range
+from mock.content import BLOCK_SIZE, expected_sha256, iter_content, read_range
 
 
 def full(seed: int, video_id: int, size: int) -> bytes:
@@ -48,3 +50,22 @@ def test_chunk_size_does_not_change_bytes() -> None:
 def test_negative_arguments_are_rejected() -> None:
     with pytest.raises(ValueError):
         read_range(1, 1, -1, 10)
+
+
+def test_expected_sha256_matches_hash_of_full_file() -> None:
+    assert expected_sha256(3, 42, 5000) == hashlib.sha256(full(3, 42, 5000)).hexdigest()
+
+
+def test_expected_sha256_is_cached() -> None:
+    expected_sha256.cache_clear()
+    first = expected_sha256(3, 43, 100_000)
+    hits_before = expected_sha256.cache_info().hits
+    assert expected_sha256(3, 43, 100_000) == first
+    assert expected_sha256.cache_info().hits == hits_before + 1
+
+
+def test_expected_sha256_differs_for_id_seed_and_size() -> None:
+    base = expected_sha256(3, 42, 5000)
+    assert expected_sha256(3, 43, 5000) != base
+    assert expected_sha256(4, 42, 5000) != base
+    assert expected_sha256(3, 42, 5001) != base

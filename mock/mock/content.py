@@ -2,6 +2,7 @@
 
 import hashlib
 from collections.abc import Iterator
+from functools import lru_cache
 
 BLOCK_SIZE = 4096  # весь файл — последовательность таких блоков
 
@@ -38,3 +39,12 @@ def iter_content(
         step = min(chunk_size, end - position)
         yield read_range(seed, video_id, position, step)
         position += step
+
+
+@lru_cache(maxsize=4096)
+def expected_sha256(seed: int, video_id: int, size: int) -> str:
+    """Эталонный sha256 файла: считается при первом обращении, дальше берётся из кэша."""
+    digest = hashlib.sha256()
+    for chunk in iter_content(seed, video_id, size):
+        digest.update(chunk)
+    return digest.hexdigest()
