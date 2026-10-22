@@ -1,0 +1,40 @@
+"""Служебные ручки мока: статистика запросов, эталоны и сброс состояния."""
+
+from typing import Annotated
+
+from fastapi import APIRouter, Depends
+
+from mock.catalog import Outcome, resolve
+from mock.config import Settings, get_settings
+from mock.content import expected_sha256
+from mock.stats import STATS
+
+router = APIRouter(prefix="/_admin")
+
+
+@router.get("/stats")
+async def stats() -> dict[str, object]:
+    return STATS.snapshot()
+
+
+@router.post("/reset")
+async def reset() -> dict[str, str]:
+    """Сбросить накопленное состояние (сейчас — статистику запросов)."""
+    STATS.reset()
+    return {"status": "ok"}
+
+
+@router.get("/expected/{video_id}")
+async def expected(
+    video_id: int, settings: Annotated[Settings, Depends(get_settings)]
+) -> dict[str, object]:
+    """Эталон для проверки загрузки: исход, название, размер и sha256 файла."""
+    entry = resolve(video_id, settings)
+    has_file = entry.outcome is Outcome.FOUND
+    return {
+        "id": video_id,
+        "outcome": entry.outcome,
+        "title": entry.title,
+        "size": entry.size if has_file else None,
+        "sha256": expected_sha256(settings.seed, video_id, entry.size) if has_file else None,
+    }
