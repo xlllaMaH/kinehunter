@@ -43,6 +43,6 @@ module = ["shared", "shared.*"]
 strict = true
 
 [tool.pytest.ini_options]
+# Имена тестовых файлов уникальны в репозитории (test_<пакет>_*.py): режим prepend этого требует.
 testpaths = ["shared/tests", "mock/tests", "coordinator/tests", "agent/tests"]
-addopts = "--import-mode=importlib"
 asyncio_mode = "auto"
