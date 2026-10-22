@@ -1,7 +1,7 @@
 import hashlib
 
 import pytest
-from mock.content import BLOCK_SIZE, expected_sha256, iter_content, read_range
+from mock.domain.content import BLOCK_SIZE, expected_sha256, iter_content, read_range
 
 
 def full(seed: int, video_id: int, size: int) -> bytes:

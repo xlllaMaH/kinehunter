@@ -1,8 +1,8 @@
 from collections import Counter
 
 import pytest
-from mock.catalog import TRICKY_TITLE_RATIO, TRICKY_TITLES, Outcome, resolve
 from mock.config import Settings
+from mock.domain.catalog import TRICKY_TITLE_RATIO, TRICKY_TITLES, Outcome, resolve
 
 
 def make_settings(**overrides: float) -> Settings:

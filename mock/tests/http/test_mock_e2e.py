@@ -8,10 +8,10 @@ from urllib.parse import urlsplit
 
 import pytest
 from fastapi.testclient import TestClient
-from mock.catalog import Outcome, resolve
 from mock.config import Settings, get_settings
+from mock.domain.catalog import Outcome, resolve
 from mock.main import app
-from mock.stats import STATS
+from mock.middleware.stats import STATS
 
 SETTINGS = Settings(seed=7, found_ratio=0.3, min_size=1000, max_size=60_000)
 
