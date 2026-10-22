@@ -1,0 +1,48 @@
+[project]
+name = "video-discovery"
+version = "0.1.0"
+description = "Распределённая система обнаружения и загрузки видео"
+requires-python = ">=3.12"
+dependencies = ["vd-shared", "vd-mock", "vd-coordinator", "vd-agent"]
+
+[tool.uv.workspace]
+members = ["shared", "mock", "coordinator", "agent"]
+
+[tool.uv.sources]
+vd-shared = { workspace = true }
+vd-mock = { workspace = true }
+vd-coordinator = { workspace = true }
+vd-agent = { workspace = true }
+
+[dependency-groups]
+dev = [
+    "mypy>=2.4.0",
+    "pre-commit>=4.7.0",
+    "pytest>=9.1.1",
+    "pytest-asyncio>=1.4.0",
+    "ruff>=0.17.2",
+]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+extend-exclude = ["frontend", "coordinator/migrations"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "ASYNC", "T20"]
+ignore = ["UP026"]
+
+[tool.mypy]
+python_version = "3.12"
+ignore_missing_imports = true
+explicit_package_bases = true
+mypy_path = ["shared", "mock", "coordinator", "agent"]
+
+[[tool.mypy.overrides]]
+module = ["shared", "shared.*"]
+strict = true
+
+[tool.pytest.ini_options]
+testpaths = ["shared/tests", "mock/tests", "coordinator/tests", "agent/tests"]
+addopts = "--import-mode=importlib"
+asyncio_mode = "auto"

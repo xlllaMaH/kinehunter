@@ -1,0 +1,38 @@
+SHELL := bash
+.DEFAULT_GOAL := help
+
+.PHONY: help install up down logs lint fmt test migrate
+
+help: ## Показать список команд
+	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  make %-10s %s\n", $$1, $$2}'
+
+.env:
+	cp .env.example .env
+	@echo "Создан .env из .env.example — проверь значения."
+
+install: ## Поставить зависимости (uv sync)
+	uv sync
+
+up: .env ## Поднять стенд (docker compose up -d --wait)
+	docker compose up -d --wait
+
+down: ## Остановить стенд (данные БД сохраняются)
+	docker compose down
+
+logs: ## Логи сервисов (Ctrl+C — выйти)
+	docker compose logs -f --tail=100
+
+lint: ## ruff + mypy
+	uv run ruff check .
+	uv run ruff format --check .
+	uv run mypy shared
+
+fmt: ## Автоформатирование и автоисправления ruff
+	uv run ruff check --fix .
+	uv run ruff format .
+
+test: ## Запустить тесты
+	uv run pytest
+
+migrate: ## Миграции Alembic (появятся в этапе 2)
+	@echo "Миграций пока нет: Alembic подключается в этапе 2 (задача 2.12)."
