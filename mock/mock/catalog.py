@@ -11,6 +11,21 @@ FORBIDDEN_RATIO = 0.005
 UNAUTHORIZED_RATIO = 0.002
 NO_DOWNLOAD_RATIO = 0.01
 
+# Доля id с «хитрым» названием, на котором агент не должен ломаться.
+TRICKY_TITLE_RATIO = 0.2
+TRICKY_TITLES: tuple[str, ...] = (
+    "Урок 1: Введение в программирование",  # кириллица
+    "日本語のタイトル 🎬 видео",  # CJK и эмодзи
+    "../../../etc/passwd",  # выход из каталога (POSIX)
+    "..\\..\\Windows\\System32\\config",  # выход из каталога (Windows)
+    "/absolute/path/video.mp4",
+    "line1\nline2\r\nline3\x00after-null\x1b[31mred",  # управляющие символы
+    "CON",  # зарезервированное имя Windows
+    "<script>alert('xss')</script> & \"quotes\" 'single'",  # HTML и кавычки
+    " .hidden. ",  # ведущие и хвостовые пробелы и точки
+    "Очень длинное название " * 15,  # больше 300 символов
+)
+
 
 class Outcome(StrEnum):
     FOUND = "found"  # страница со ссылкой на файл
@@ -53,10 +68,18 @@ def _outcome(u: float, found_ratio: float) -> Outcome:
     return Outcome.NOT_FOUND
 
 
+def _title(seed: int, video_id: int) -> str:
+    if _unit(seed, video_id, "tricky") >= TRICKY_TITLE_RATIO:
+        return f"Video {video_id}"
+    pick = int(_unit(seed, video_id, "title") * len(TRICKY_TITLES))
+    return TRICKY_TITLES[pick]
+
+
 def resolve(video_id: int, settings: Settings) -> Entry:
     if video_id < 0:
         raise ValueError("video_id must not be negative")
     outcome = _outcome(_unit(settings.seed, video_id, "kind"), settings.found_ratio)
     span = settings.max_size - settings.min_size + 1
     size = settings.min_size + int(_unit(settings.seed, video_id, "size") * span)
-    return Entry(video_id=video_id, outcome=outcome, title=f"Video {video_id}", size=size)
+    title = _title(settings.seed, video_id)
+    return Entry(video_id=video_id, outcome=outcome, title=title, size=size)

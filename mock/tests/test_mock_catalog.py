@@ -1,7 +1,7 @@
 from collections import Counter
 
 import pytest
-from mock.catalog import Outcome, resolve
+from mock.catalog import TRICKY_TITLE_RATIO, TRICKY_TITLES, Outcome, resolve
 from mock.config import Settings
 
 
@@ -64,3 +64,34 @@ def test_found_is_true_only_for_found_outcome() -> None:
     for i in range(2000):
         entry = resolve(i, settings)
         assert entry.found == (entry.outcome is Outcome.FOUND)
+
+
+def test_tricky_titles_cover_all_risky_categories() -> None:
+    titles = TRICKY_TITLES
+    assert any("../" in t for t in titles)
+    assert any("..\\" in t for t in titles)
+    assert any(any(ord(c) < 32 for c in t) for t in titles)
+    assert any(len(t) > 300 for t in titles)
+    assert any(not t.isascii() for t in titles)
+    assert any("<" in t and '"' in t for t in titles)
+
+
+def test_titles_are_deterministic_and_never_empty() -> None:
+    settings = make_settings()
+    for i in range(1000):
+        title = resolve(i, settings).title
+        assert title
+        assert title == resolve(i, settings).title
+
+
+def test_share_of_tricky_titles_is_about_twenty_percent() -> None:
+    settings = make_settings()
+    total = 20_000
+    tricky = sum(resolve(i, settings).title in TRICKY_TITLES for i in range(total))
+    assert abs(tricky / total - TRICKY_TITLE_RATIO) < 0.02
+
+
+def test_every_tricky_title_is_used() -> None:
+    settings = make_settings()
+    used = {resolve(i, settings).title for i in range(5000)}
+    assert set(TRICKY_TITLES) <= used
