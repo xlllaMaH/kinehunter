@@ -27,5 +27,22 @@ services:
       timeout: 3s
       retries: 10
 
+  mock:
+    build:
+      context: .
+      dockerfile: mock/Dockerfile
+    environment:
+      MOCK_SEED: ${MOCK_SEED:-42}
+      MOCK_FOUND_RATIO: ${MOCK_FOUND_RATIO:-0.05}
+      MOCK_MIN_SIZE: ${MOCK_MIN_SIZE:-65536}
+      MOCK_MAX_SIZE: ${MOCK_MAX_SIZE:-2097152}
+    ports:
+      - "${MOCK_PORT:-8001}:8001"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8001/_health')"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
 volumes:
   postgres-data:
