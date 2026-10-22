@@ -3,7 +3,7 @@
 import json
 from html import escape
 
-from mock.catalog import Entry, Outcome
+from mock.domain.catalog import Entry, Outcome
 
 MIME_TYPE = "video/mp4"
 

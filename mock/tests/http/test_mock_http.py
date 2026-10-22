@@ -5,11 +5,11 @@ from collections.abc import Iterator
 
 import pytest
 from fastapi.testclient import TestClient
-from mock.catalog import TRICKY_TITLES, Outcome, resolve
 from mock.config import Settings, get_settings
-from mock.content import expected_sha256
+from mock.domain.catalog import TRICKY_TITLES, Outcome, resolve
+from mock.domain.content import expected_sha256
 from mock.main import app
-from mock.stats import STATS
+from mock.middleware.stats import STATS
 
 SETTINGS = Settings(seed=42, found_ratio=0.3, min_size=1000, max_size=60_000)
 
