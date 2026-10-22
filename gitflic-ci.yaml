@@ -1,0 +1,12 @@
+stages:
+  - test
+
+lint-and-test:
+  stage: test
+  image: python:3.12
+  script:
+    - pip install uv
+    - export UV_FROZEN=1
+    - uv sync
+    - make lint
+    - make test
