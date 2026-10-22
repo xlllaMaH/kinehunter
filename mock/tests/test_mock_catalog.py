@@ -1,5 +1,7 @@
+from collections import Counter
+
 import pytest
-from mock.catalog import resolve
+from mock.catalog import Outcome, resolve
 from mock.config import Settings
 
 
@@ -40,3 +42,25 @@ def test_ratio_extremes() -> None:
 def test_negative_id_is_rejected() -> None:
     with pytest.raises(ValueError):
         resolve(-1, make_settings())
+
+
+def test_outcome_distribution() -> None:
+    settings = make_settings(found_ratio=0.05)
+    total = 100_000
+    counts = Counter(resolve(i, settings).outcome for i in range(total))
+    expected = {
+        Outcome.FOUND: (0.05, 0.005),
+        Outcome.FORBIDDEN: (0.005, 0.0015),
+        Outcome.UNAUTHORIZED: (0.002, 0.001),
+        Outcome.NO_DOWNLOAD: (0.01, 0.002),
+        Outcome.NOT_FOUND: (0.933, 0.01),
+    }
+    for outcome, (ratio, tolerance) in expected.items():
+        assert abs(counts[outcome] / total - ratio) < tolerance, outcome
+
+
+def test_found_is_true_only_for_found_outcome() -> None:
+    settings = make_settings(found_ratio=0.3)
+    for i in range(2000):
+        entry = resolve(i, settings)
+        assert entry.found == (entry.outcome is Outcome.FOUND)

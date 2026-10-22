@@ -2,16 +2,34 @@
 
 import hashlib
 from dataclasses import dataclass
+from enum import StrEnum
 
 from mock.config import Settings
+
+# Доли исходов помимо найденных (доля найденных задаётся Settings.found_ratio).
+FORBIDDEN_RATIO = 0.005
+UNAUTHORIZED_RATIO = 0.002
+NO_DOWNLOAD_RATIO = 0.01
+
+
+class Outcome(StrEnum):
+    FOUND = "found"  # страница со ссылкой на файл
+    FORBIDDEN = "forbidden"  # 403
+    UNAUTHORIZED = "unauthorized"  # 401
+    NO_DOWNLOAD = "no_download"  # страница есть, ссылки на файл нет
+    NOT_FOUND = "not_found"  # 404
 
 
 @dataclass(frozen=True)
 class Entry:
     video_id: int
-    found: bool
+    outcome: Outcome
     title: str
     size: int
+
+    @property
+    def found(self) -> bool:
+        return self.outcome is Outcome.FOUND
 
 
 def _unit(seed: int, video_id: int, salt: str) -> float:
@@ -20,10 +38,25 @@ def _unit(seed: int, video_id: int, salt: str) -> float:
     return int.from_bytes(digest[:8], "big") / 2**64
 
 
+def _outcome(u: float, found_ratio: float) -> Outcome:
+    """Исход по числу u: отрезки [0, 1) идут подряд в порядке перечисления ниже."""
+    edge = 0.0
+    for outcome, ratio in (
+        (Outcome.FOUND, found_ratio),
+        (Outcome.FORBIDDEN, FORBIDDEN_RATIO),
+        (Outcome.UNAUTHORIZED, UNAUTHORIZED_RATIO),
+        (Outcome.NO_DOWNLOAD, NO_DOWNLOAD_RATIO),
+    ):
+        edge += ratio
+        if u < edge:
+            return outcome
+    return Outcome.NOT_FOUND
+
+
 def resolve(video_id: int, settings: Settings) -> Entry:
     if video_id < 0:
         raise ValueError("video_id must not be negative")
-    found = _unit(settings.seed, video_id, "kind") < settings.found_ratio
+    outcome = _outcome(_unit(settings.seed, video_id, "kind"), settings.found_ratio)
     span = settings.max_size - settings.min_size + 1
     size = settings.min_size + int(_unit(settings.seed, video_id, "size") * span)
-    return Entry(video_id=video_id, found=found, title=f"Video {video_id}", size=size)
+    return Entry(video_id=video_id, outcome=outcome, title=f"Video {video_id}", size=size)
