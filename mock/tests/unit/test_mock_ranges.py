@@ -1,5 +1,5 @@
 import pytest
-from mock.ranges import RangeNotSatisfiableError, parse_range
+from mock.domain.ranges import RangeNotSatisfiableError, parse_range
 
 
 @pytest.mark.parametrize(

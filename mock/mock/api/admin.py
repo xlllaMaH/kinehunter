@@ -4,10 +4,10 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends
 
-from mock.catalog import Outcome, resolve
 from mock.config import Settings, get_settings
-from mock.content import expected_sha256
-from mock.stats import STATS
+from mock.domain.catalog import Outcome, resolve
+from mock.domain.content import expected_sha256
+from mock.middleware.stats import STATS
 
 router = APIRouter(prefix="/_admin")
 

@@ -76,13 +76,22 @@ video-discovery/
 │
 ├── mock/                     # двойник Kinescope
 │   ├── Dockerfile
+│   ├── README.md
 │   ├── mock/
-│   │   ├── main.py           # FastAPI-приложение
-│   │   ├── catalog.py        # resolve(id): есть ли видео, размер, sha256
-│   │   ├── content.py        # генерация байтов видео на лету
-│   │   ├── chaos.py          # 429, 5xx, задержки, обрывы
-│   │   └── admin.py          # /_admin/*: сценарии, статистика
-│   └── tests/
+│   │   ├── main.py           # сборка приложения: middleware и роутеры
+│   │   ├── config.py         # настройки из env
+│   │   ├── domain/           # чистая логика, без HTTP
+│   │   │   ├── catalog.py    # resolve(id): исход, название, размер
+│   │   │   ├── content.py    # генерация байтов видео на лету, эталонный sha256
+│   │   │   └── ranges.py     # разбор заголовка Range
+│   │   ├── api/
+│   │   │   ├── public.py     # страница, файл (GET, HEAD, Range), /_health
+│   │   │   ├── admin.py      # /_admin/*: статистика, эталоны, сценарии
+│   │   │   └── pages.py      # HTML страницы
+│   │   └── middleware/
+│   │       ├── stats.py      # учёт запросов
+│   │       └── chaos.py      # 429, 5xx, задержки, обрывы (этап 5)
+│   └── tests/                # unit/ (логика), http/ (ручки, сквозные сценарии)
 │
 ├── coordinator/
 │   ├── Dockerfile
@@ -437,7 +446,7 @@ SIGTERM: перестать брать новое, отправить после
 
 **Мок v2: сбои**
 
-- [ ] **5.04** `chaos.py`: 429 с `Retry-After` (секунды и HTTP-date)
+- [ ] **5.04** `middleware/chaos.py`: 429 с `Retry-After` (секунды и HTTP-date)
 - [ ] **5.05** 500 / 502 / 503 с вероятностью
 - [ ] **5.06** Задержка ответа и медленная отдача тела
 - [ ] **5.07** Обрыв посреди файла; 200 вместо 206 у части файлов
