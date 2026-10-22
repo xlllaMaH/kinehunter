@@ -3,11 +3,12 @@
 import hashlib
 from collections.abc import Iterator
 
-BLOCK_SIZE = 32  # длина одного sha256-дайджеста; весь файл — последовательность таких блоков
+BLOCK_SIZE = 4096  # весь файл — последовательность таких блоков
 
 
 def _block(seed: int, video_id: int, index: int) -> bytes:
-    return hashlib.sha256(f"{seed}:{video_id}:{index}".encode()).digest()
+    # SHAKE-256 отдаёт блок любой длины за один вызов, это в разы быстрее цепочки sha256
+    return hashlib.shake_256(f"{seed}:{video_id}:{index}".encode()).digest(BLOCK_SIZE)
 
 
 def read_range(seed: int, video_id: int, offset: int, length: int) -> bytes:
