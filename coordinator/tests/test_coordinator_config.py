@@ -1,0 +1,54 @@
+import pytest
+from coordinator.config import Settings
+from pydantic import ValidationError
+
+DB_URL = "postgresql+asyncpg://user:s3cret-pass@localhost:5432/db"
+
+
+def make(**env: str) -> Settings:
+    # _env_file=None: тесты не должны читать настоящий .env разработчика
+    return Settings(_env_file=None, **{k.lower(): v for k, v in env.items()})  # type: ignore[arg-type]
+
+
+@pytest.fixture(autouse=True)
+def clean_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    monkeypatch.delenv("REDIS_URL", raising=False)
+
+
+def test_database_url_is_required() -> None:
+    with pytest.raises(ValidationError):
+        Settings(_env_file=None)  # type: ignore[call-arg]
+
+
+def test_values_are_read_from_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("DATABASE_URL", DB_URL)
+    monkeypatch.setenv("REDIS_URL", "rediss://cache:6380/1")
+    settings = Settings(_env_file=None)  # type: ignore[call-arg]
+    assert settings.database_url.get_secret_value() == DB_URL
+    assert settings.redis_url.get_secret_value() == "rediss://cache:6380/1"
+
+
+def test_redis_url_has_local_default() -> None:
+    assert make(database_url=DB_URL).redis_url.get_secret_value() == "redis://localhost:6379/0"
+
+
+@pytest.mark.parametrize(
+    "url", ["postgresql://u:p@h/db", "postgresql+psycopg://u:p@h/db", "mysql://u:p@h/db", ""]
+)
+def test_database_url_must_use_asyncpg(url: str) -> None:
+    with pytest.raises(ValidationError):
+        make(database_url=url)
+
+
+@pytest.mark.parametrize("url", ["http://cache:6379", "localhost:6379", ""])
+def test_redis_url_must_use_redis_scheme(url: str) -> None:
+    with pytest.raises(ValidationError):
+        make(database_url=DB_URL, redis_url=url)
+
+
+def test_secrets_do_not_leak_into_repr_or_str() -> None:
+    settings = make(database_url=DB_URL, redis_url="redis://:redis-pass@cache:6379/0")
+    text = repr(settings) + str(settings) + settings.model_dump_json()
+    assert "s3cret-pass" not in text
+    assert "redis-pass" not in text
