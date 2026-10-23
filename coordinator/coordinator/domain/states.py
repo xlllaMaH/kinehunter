@@ -141,3 +141,25 @@ WORKER = TransitionTable(
         WS.DISABLED: [WS.OFFLINE],
     },
 )
+
+
+ITEM_RANK: dict[ItemStatus, int] = {
+    IS.PENDING: 0,
+    IS.CHECKING: 1,
+    IS.RATE_LIMITED: 2,
+    IS.RETRY_WAIT: 3,
+    IS.FAILED: 4,
+    IS.NOT_FOUND: 5,
+    IS.FORBIDDEN: 5,
+    IS.FOUND: 5,
+    IS.CANCELLED: 5,
+    IS.DOWNLOAD_QUEUED: 6,
+    IS.DOWNLOADING: 7,
+    IS.COMPLETED: 8,
+    IS.SKIPPED: 8,
+}
+
+
+def item_outranks(new: ItemStatus, current: ItemStatus) -> bool:
+    """Новый результат зрелее сохранённого и может его заменить."""
+    return ITEM_RANK[new] > ITEM_RANK[current]

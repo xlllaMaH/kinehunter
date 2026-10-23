@@ -1,0 +1,123 @@
+"""Элементы: запись результатов проверки id. Коммитит вызывающий код, не репозиторий."""
+
+from collections.abc import Sequence
+from dataclasses import dataclass
+
+from shared.protocol import ItemResult
+from sqlalchemy import and_, func, literal_column, or_
+from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from coordinator.db.models import Item, MediaMetadata
+from coordinator.domain.states import ITEM_RANK
+
+_BATCH = 2000
+
+_ITEM = Item.__table__.c
+_META = MediaMetadata.__table__.c
+
+
+@dataclass(frozen=True)
+class UpsertStats:
+    inserted: int
+    updated: int
+    ignored: int
+
+
+def _dedupe(results: Sequence[ItemResult]) -> list[ItemResult]:
+    """Один результат на id: зрелейший, а при равенстве последний (ON CONFLICT не любит дубли)."""
+    best: dict[int, ItemResult] = {}
+    for result in results:
+        known = best.get(result.external_id)
+        if known is None or ITEM_RANK[result.status] >= ITEM_RANK[known.status]:
+            best[result.external_id] = result
+    return list(best.values())
+
+
+def _outranks_stored(excluded_status):
+    """SQL-условие «новый статус зрелее сохранённого» по таблице ITEM_RANK."""
+    branches = []
+    for new, rank in ITEM_RANK.items():
+        weaker = [s for s, r in ITEM_RANK.items() if r < rank]
+        if weaker:
+            branches.append(and_(excluded_status == new, _ITEM.status.in_(weaker)))
+    return or_(*branches)
+
+
+async def upsert_many(
+    session: AsyncSession, job_id: int, results: Sequence[ItemResult]
+) -> UpsertStats:
+    """Записывает результаты проверки id задания: новые элементы создаёт, существующие обновляет.
+
+    Результат заменяет сохранённый, только если его статус зрелее (`ITEM_RANK`): повтор того же
+    сообщения и запоздавший старый результат не меняют ничего. Вместе со статусом заменяются
+    `http_status` и `error`. Название, ссылки и размер из результата пишутся в `media_metadata`,
+    когда есть `page_url`; пустые поля не затирают уже известные.
+    """
+    unique = _dedupe(results)
+    if not unique:
+        return UpsertStats(0, 0, 0)
+
+    inserted = updated = 0
+    for offset in range(0, len(unique), _BATCH):
+        batch = unique[offset : offset + _BATCH]
+        stmt = insert(Item).values(
+            [
+                {
+                    "job_id": job_id,
+                    "external_id": r.external_id,
+                    "status": r.status,
+                    "http_status": r.http_status,
+                    "error": r.error,
+                }
+                for r in batch
+            ]
+        )
+        stmt = stmt.on_conflict_do_update(
+            constraint="uq_items_job_id_external_id",
+            set_={
+                "status": stmt.excluded.status,
+                "http_status": stmt.excluded.http_status,
+                "error": stmt.excluded.error,
+            },
+            where=_outranks_stored(stmt.excluded.status),
+        ).returning(Item.id, Item.external_id, literal_column("(xmax = 0)").label("inserted"))
+        written = (await session.execute(stmt)).all()
+        inserted += sum(1 for row in written if row.inserted)
+        updated += sum(1 for row in written if not row.inserted)
+        await _upsert_metadata(
+            session, {row.external_id: row.id for row in written}, {r.external_id: r for r in batch}
+        )
+    return UpsertStats(inserted, updated, len(unique) - inserted - updated)
+
+
+async def _upsert_metadata(
+    session: AsyncSession, item_ids: dict[int, int], results: dict[int, ItemResult]
+) -> None:
+    rows = [
+        {
+            "item_id": item_id,
+            "title": results[external_id].title,
+            "page_url": results[external_id].page_url,
+            "file_url": results[external_id].file_url,
+            "mime": results[external_id].mime,
+            "size": results[external_id].size,
+        }
+        for external_id, item_id in item_ids.items()
+        if results[external_id].page_url is not None
+    ]
+    if not rows:
+        return
+    stmt = insert(MediaMetadata).values(rows)
+    await session.execute(
+        stmt.on_conflict_do_update(
+            constraint="uq_media_metadata_item_id",
+            set_={
+                "page_url": stmt.excluded.page_url,
+                "title": func.coalesce(stmt.excluded.title, _META.title),
+                "file_url": func.coalesce(stmt.excluded.file_url, _META.file_url),
+                "mime": func.coalesce(stmt.excluded.mime, _META.mime),
+                "size": func.coalesce(stmt.excluded.size, _META.size),
+            },
+        )
+    )
