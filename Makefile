@@ -34,5 +34,5 @@ fmt: ## Автоформатирование и автоисправления r
 test: ## Запустить тесты
 	uv run pytest
 
-migrate: ## Миграции Alembic (появятся в этапе 2)
-	@echo "Миграций пока нет: Alembic подключается в этапе 2 (задача 2.12)."
+migrate: .env ## Применить миграции Alembic (alembic upgrade head)
+	set -a && . ./.env && set +a && cd coordinator && uv run alembic upgrade head

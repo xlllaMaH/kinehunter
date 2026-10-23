@@ -18,7 +18,7 @@
 6. Если по ходу выясняется, что план надо поменять (задача лишняя, не хватает задачи, решение не работает) — остановись, объясни и предложи правку этого файла. Не меняй архитектуру молча.
 7. Не добавляй зависимости, сервисы и технологии вне стека без согласования. Брокеры сообщений (Kafka, RabbitMQ) в проекте осознанно не используются.
 
-**Текущее состояние:** этапы 0 и 1 закрыты. Этап 2: закрыты 2.01–2.11 и 2.11.2 (ветка `feat/stage-2-db-models`, блок моделей готов), дальше 2.12 (Alembic, ветка `feat/stage-2-migrations`). Задача 3.02 (`shared/statuses.py`) сделана досрочно.
+**Текущее состояние:** этапы 0 и 1 закрыты. Этап 2: закрыты 2.01–2.11, 2.11.2 (блок моделей влит в master), 2.12–2.14 (ветка `feat/stage-2-migrations`, блок миграций готов), дальше 2.15 (Redis-клиент). Задача 3.02 (`shared/statuses.py`) сделана досрочно.
 
 ### Жёсткие правила (инварианты)
 
@@ -351,9 +351,9 @@ SIGTERM: перестать брать новое, отправить после
 - [x] **2.10** Модели `events`, `audit_log`, `users`, `roles`, `user_roles`
 - [x] **2.11** Уникальные ограничения и индексы `range_chunks(job_id, status, start)` (для `lease` в порядке `start`), `items(job_id, status)`, журналы `events(ts)`, `events(job_id, ts)`, `audit_log(ts)`
 - [x] **2.11.2** Вспомогательные индексы под каскады FK и reaper/heartbeat: `events(chunk_id)`, `events(worker_id)`, `audit_log(user_id)`, `downloads(item_id)`, `user_roles(role_id)`, частичный `range_chunks(leased_by) WHERE status='leased'`; тест-сторож «у каждого FK есть индекс»
-- [ ] **2.12** `alembic init -t async`, `env.py` берёт URL из config и metadata из models
-- [ ] **2.13** Первая миграция через autogenerate, проверить вручную
-- [ ] **2.14** Сервис `migrate` в compose: `alembic upgrade head` до старта координатора
+- [x] **2.12** `alembic init -t async`, `env.py` берёт URL из config и metadata из models
+- [x] **2.13** Первая миграция через autogenerate, проверить вручную
+- [x] **2.14** Сервис `migrate` в compose: `alembic upgrade head` до старта координатора
 - [ ] **2.15** `redis.py`: клиент с пулом
 - [ ] **2.16** `main.py`: FastAPI с lifespan — открыть / закрыть engine и Redis
 - [ ] **2.17** `/health`: `SELECT 1` + `PING`
