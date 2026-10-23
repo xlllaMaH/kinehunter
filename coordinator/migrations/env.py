@@ -13,7 +13,8 @@ from sqlalchemy.ext.asyncio import create_async_engine
 config = context.config
 
 if config.config_file_name is not None:
-    fileConfig(config.config_file_name)
+    # False: иначе логгеры приложения, созданные до миграции, окажутся выключенными
+    fileConfig(config.config_file_name, disable_existing_loggers=False)
 
 target_metadata = Base.metadata
 

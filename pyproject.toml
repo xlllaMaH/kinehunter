@@ -23,6 +23,7 @@ dev = [
     "pytest-asyncio>=1.4.0",
     "pyyaml>=6.0.3",
     "ruff>=0.17.2",
+    "testcontainers[postgres,redis]>=4.15.0",
 ]
 
 [tool.ruff]
@@ -50,3 +51,4 @@ strict = true
 # Имена тестовых файлов уникальны в репозитории (test_<пакет>_*.py): режим prepend этого требует.
 testpaths = ["shared/tests", "mock/tests", "coordinator/tests", "agent/tests"]
 asyncio_mode = "auto"
+markers = ["integration: нужен Docker (testcontainers), без него тест пропускается"]
