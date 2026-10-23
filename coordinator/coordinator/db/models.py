@@ -4,7 +4,7 @@ from datetime import datetime
 from enum import StrEnum
 from typing import Any
 
-from shared.statuses import ChunkStatus, DownloadStatus, ItemStatus, JobStatus
+from shared.statuses import ChunkStatus, DownloadStatus, ItemStatus, JobStatus, WorkerStatus
 from sqlalchemy import (
     BigInteger,
     CheckConstraint,
@@ -239,3 +239,36 @@ class File(Model):
     path: Mapped[str] = mapped_column(Text)
     size: Mapped[int] = mapped_column(BigInteger)
     sha256: Mapped[str] = mapped_column(String(64))
+
+
+class Worker(Model):
+    """Агент. В базе только хеш токена, сам токен выдаётся один раз при регистрации."""
+
+    __tablename__ = "workers"
+    __table_args__ = (
+        CheckConstraint(column("threads") > 0, name="threads_positive"),
+        CheckConstraint(func.length(column("name")) > 0, name="name_not_empty"),
+    )
+
+    name: Mapped[str] = mapped_column(String(100), unique=True)
+    version: Mapped[str | None] = mapped_column(String(50))
+    # offline по умолчанию: засеянный из stand.yaml агент становится online после регистрации
+    status: Mapped[WorkerStatus] = mapped_column(
+        status_enum(WorkerStatus, "worker_status"),
+        default=WorkerStatus.OFFLINE,
+        server_default=WorkerStatus.OFFLINE.value,
+    )
+    last_heartbeat: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    threads: Mapped[int] = mapped_column(Integer)
+    token_hash: Mapped[str | None] = mapped_column(String(255))
+
+
+class WorkerMetric(Model):
+    """Снимок ресурсов агента (раз в 30 с). Набор метрик задаёт агент, поэтому JSONB."""
+
+    __tablename__ = "worker_metrics"
+    __table_args__ = (Index("ix_worker_metrics_worker_id_ts", "worker_id", "ts"),)
+
+    worker_id: Mapped[int] = mapped_column(ForeignKey("workers.id", ondelete="CASCADE"))
+    ts: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    metrics: Mapped[dict[str, Any]] = mapped_column(JSONB, default=dict)

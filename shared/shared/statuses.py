@@ -15,6 +15,12 @@ class JobStatus(StrEnum):
     FAILED = "failed"
 
 
+class WorkerStatus(StrEnum):
+    ONLINE = "online"  # шлёт heartbeat
+    OFFLINE = "offline"  # heartbeat пропал или агент ещё не регистрировался
+    DISABLED = "disabled"  # отключён оператором, блоков не получает
+
+
 class ChunkStatus(StrEnum):
     PENDING = "pending"  # свободен, ждёт агента
     LEASED = "leased"  # выдан агенту в аренду
