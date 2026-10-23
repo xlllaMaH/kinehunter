@@ -166,3 +166,81 @@ async def lease(
         if chunk is not None:
             return chunk
     return None
+
+
+class NextIdOutOfRangeError(ValueError):
+    """`next_id` лежит вне блока: допустимо от `start` до `end + 1` (блок пройден целиком)."""
+
+
+async def renew(
+    session: AsyncSession,
+    *,
+    chunk_id: int,
+    worker_id: int,
+    next_id: int | None = None,
+    lease_seconds: int = DEFAULT_LEASE_SECONDS,
+) -> RangeChunk | None:
+    """Продлевает аренду блока и, если передан, сохраняет `next_id`. Только для владельца.
+
+    Возвращает блок или None, если он уже не принадлежит агенту (отдан другому, закончен,
+    возвращён в очередь): так `progress` отвечает 409. Аренда, которая истекла, но блок ещё никто
+    не взял, остаётся за агентом и продлевается: его работа не пропадает.
+    `next_id` не двигается назад, поэтому запоздавший повтор старого `progress` безвреден.
+    """
+    if lease_seconds <= 0:
+        raise ValueError("lease_seconds must be positive")
+    row = (
+        await session.execute(
+            select(RangeChunk.start, RangeChunk.end, RangeChunk.next_id)
+            .where(
+                RangeChunk.id == chunk_id,
+                RangeChunk.status == ChunkStatus.LEASED,
+                RangeChunk.leased_by == worker_id,
+            )
+            .with_for_update()  # перехват блока другим агентом подождёт или обойдёт эту строку
+        )
+    ).one_or_none()
+    if row is None:
+        return None
+    if next_id is not None and not row.start <= next_id <= row.end + 1:
+        raise NextIdOutOfRangeError(
+            f"next_id {next_id} is outside of the chunk [{row.start},{row.end}]"
+        )
+
+    now = func.clock_timestamp()
+    values = {
+        "lease_expires_at": func.greatest(
+            RangeChunk.lease_expires_at, now + timedelta(seconds=lease_seconds)
+        )
+    }
+    if next_id is not None:
+        values["next_id"] = func.greatest(RangeChunk.next_id, next_id)
+    stmt = (
+        update(RangeChunk)
+        .where(RangeChunk.id == chunk_id)
+        .values(**values)
+        .returning(RangeChunk)
+        .execution_options(populate_existing=True, synchronize_session=False)
+    )
+    return (await session.execute(stmt)).scalar_one()
+
+
+async def extend_all(
+    session: AsyncSession, *, worker_id: int, lease_seconds: int = DEFAULT_LEASE_SECONDS
+) -> int:
+    """Продлевает аренду всех блоков агента (heartbeat) и возвращает их число."""
+    if lease_seconds <= 0:
+        raise ValueError("lease_seconds must be positive")
+    stmt = (
+        update(RangeChunk)
+        .where(RangeChunk.leased_by == worker_id, RangeChunk.status == ChunkStatus.LEASED)
+        .values(
+            lease_expires_at=func.greatest(
+                RangeChunk.lease_expires_at,
+                func.clock_timestamp() + timedelta(seconds=lease_seconds),
+            )
+        )
+        .returning(RangeChunk.id)
+        .execution_options(synchronize_session=False)
+    )
+    return len((await session.execute(stmt)).all())
