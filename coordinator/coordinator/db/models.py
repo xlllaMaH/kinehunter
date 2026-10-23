@@ -112,7 +112,7 @@ class JobWorker(Model):
     )
 
     job_id: Mapped[int] = mapped_column(ForeignKey("jobs.id", ondelete="CASCADE"))
-    # Таблица workers появится в задаче 2.09; внешний ключ по имени, порядок определения не важен.
+    # Внешние ключи заданы именами таблиц, порядок определения моделей не важен.
     worker_id: Mapped[int] = mapped_column(ForeignKey("workers.id", ondelete="CASCADE"))
     threads: Mapped[int | None] = mapped_column(Integer)
 
@@ -121,7 +121,7 @@ class RangeChunk(Model):
     """Блок диапазона id, который выдаётся агентам в аренду.
 
     Границы start и end включительно; next_id — первый ещё не обработанный id
-    (после последнего id равен end + 1). Уникальность и индексы добавляются в задаче 2.11.
+    (после последнего id равен end + 1).
     """
 
     __tablename__ = "range_chunks"
@@ -145,6 +145,10 @@ class RangeChunk(Model):
             ),
             name="lease_has_owner_and_deadline",
         ),
+        UniqueConstraint("job_id", "start", "end", name="uq_range_chunks_job_id_start_end"),
+        # (job_id, status, start): lease берёт свободные блоки задания сразу в порядке start,
+        # не перебирая выполненные; запросы только по (job_id, status) тоже используют индекс
+        Index("ix_range_chunks_job_id_status_start", "job_id", "status", "start"),
     )
 
     job_id: Mapped[int] = mapped_column(ForeignKey("jobs.id", ondelete="CASCADE"))
@@ -163,7 +167,7 @@ class RangeChunk(Model):
 
 
 class Item(Model):
-    """Результат проверки одного id внутри задания. Уникальность и индексы — в задаче 2.11."""
+    """Результат проверки одного id внутри задания; на пару (job_id, external_id) одна строка."""
 
     __tablename__ = "items"
     __table_args__ = (
@@ -175,6 +179,8 @@ class Item(Model):
             ),
             name="http_status_range",
         ),
+        UniqueConstraint("job_id", "external_id", name="uq_items_job_id_external_id"),
+        Index("ix_items_job_id_status", "job_id", "status"),
     )
 
     job_id: Mapped[int] = mapped_column(ForeignKey("jobs.id", ondelete="CASCADE"))
@@ -235,6 +241,7 @@ class File(Model):
     __table_args__ = (
         CheckConstraint(column("size") >= 0, name="size_nonnegative"),
         CheckConstraint(text("sha256 ~ '^[0-9a-f]{64}$'"), name="sha256_is_lowercase_hex"),
+        UniqueConstraint("download_id", "path", name="uq_files_download_id_path"),
     )
 
     download_id: Mapped[int] = mapped_column(ForeignKey("downloads.id", ondelete="CASCADE"))
@@ -314,6 +321,10 @@ class Event(Model):
     """Системный журнал: что происходило с заданиями, блоками, агентами и id."""
 
     __tablename__ = "events"
+    __table_args__ = (
+        Index("ix_events_ts", "ts"),
+        Index("ix_events_job_id_ts", "job_id", "ts"),
+    )
 
     ts: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     level: Mapped[EventLevel] = mapped_column(
@@ -337,6 +348,7 @@ class AuditLog(Model):
     """Действия пользователей. Секреты в details не пишем (маскирование в задаче 6.22)."""
 
     __tablename__ = "audit_log"
+    __table_args__ = (Index("ix_audit_log_ts", "ts"),)
 
     ts: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
