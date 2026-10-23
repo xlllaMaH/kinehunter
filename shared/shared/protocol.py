@@ -1,0 +1,243 @@
+"""Схемы запросов и ответов между агентом и координатором.
+
+Все POST агента несут `idempotency_key`: повтор с тем же ключом возвращает тот же ответ.
+Текст от агента проходит очистку: Postgres не принимает NUL в TEXT, а одиночные суррогаты
+Unicode ломают кодирование в UTF-8, поэтому такие символы вырезаются ещё до записи в БД.
+"""
+
+import re
+from collections.abc import Callable
+from enum import StrEnum
+from typing import Annotated, Self
+
+from pydantic import (
+    AwareDatetime,
+    BaseModel,
+    BeforeValidator,
+    ConfigDict,
+    Field,
+    model_validator,
+)
+
+from shared.statuses import ItemStatus
+
+_UNSAFE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\ud800-\udfff]")
+_WHITESPACE_CONTROLS = re.compile(r"[\t\n\r]")
+
+
+def clean_text(value: str) -> str:
+    """Многострочный текст: вырезает управляющие символы, переводы строк и табуляции остаются."""
+    return _UNSAFE.sub("", value)
+
+
+def clean_line(value: str) -> str:
+    """Однострочный текст (название, путь, URL): переводы строк и табуляции становятся пробелами."""
+    return _UNSAFE.sub("", _WHITESPACE_CONTROLS.sub(" ", value))
+
+
+def _before(cleaner: Callable[[str], str]) -> BeforeValidator:
+    def run(value: object) -> object:
+        return cleaner(value) if isinstance(value, str) else value
+
+    return BeforeValidator(run)
+
+
+CleanText = Annotated[str, _before(clean_text)]
+CleanLine = Annotated[str, _before(clean_line)]
+
+
+class ProtocolModel(BaseModel):
+    """Неизвестные поля запрещены: опечатка в имени поля не должна молча теряться."""
+
+    model_config = ConfigDict(extra="forbid")
+
+
+class AgentRequest(ProtocolModel):
+    """Тело любого POST агента."""
+
+    idempotency_key: Annotated[
+        str, Field(min_length=1, max_length=64, pattern=r"^[A-Za-z0-9._:-]+$")
+    ]
+
+
+class OkResponse(ProtocolModel):
+    ok: bool = True
+
+
+class ErrorResponse(ProtocolModel):
+    """Тело ошибки (409, 401, 422 и т. д.): код для программы, сообщение для человека."""
+
+    code: str
+    detail: str
+
+
+class Command(StrEnum):
+    """Команды координатора агенту в ответе на heartbeat."""
+
+    PAUSE = "pause"
+    CANCEL = "cancel"
+
+
+class ResourceSnapshot(ProtocolModel):
+    """Снимок ресурсов агента (psutil). Всё необязательное: агент шлёт, что смог."""
+
+    cpu_percent: Annotated[float, Field(ge=0)] | None = None
+    load_avg: Annotated[tuple[float, float, float], Field()] | None = None
+    memory_used: Annotated[int, Field(ge=0)] | None = None
+    memory_total: Annotated[int, Field(ge=0)] | None = None
+    swap_used: Annotated[int, Field(ge=0)] | None = None
+    swap_total: Annotated[int, Field(ge=0)] | None = None
+    disk_used: Annotated[int, Field(ge=0)] | None = None
+    disk_total: Annotated[int, Field(ge=0)] | None = None
+    net_bytes_sent: Annotated[int, Field(ge=0)] | None = None
+    net_bytes_recv: Annotated[int, Field(ge=0)] | None = None
+    disk_read_bytes: Annotated[int, Field(ge=0)] | None = None
+    disk_write_bytes: Annotated[int, Field(ge=0)] | None = None
+    open_files: Annotated[int, Field(ge=0)] | None = None
+    uptime_seconds: Annotated[float, Field(ge=0)] | None = None
+
+
+class ActiveDownload(ProtocolModel):
+    item_id: Annotated[int, Field(ge=0)]
+    bytes_done: Annotated[int, Field(ge=0)] = 0
+
+
+class RegisterRequest(AgentRequest):
+    name: Annotated[CleanLine, Field(min_length=1, max_length=100)]
+    version: Annotated[CleanLine, Field(max_length=50)] | None = None
+    threads: Annotated[int, Field(gt=0, le=1024)]
+    resources: ResourceSnapshot | None = None
+
+
+class RegisterResponse(ProtocolModel):
+    worker_id: int
+    token: str
+    heartbeat_interval_s: Annotated[float, Field(gt=0)]
+
+
+class HeartbeatRequest(AgentRequest):
+    resources: ResourceSnapshot | None = None
+    downloads: Annotated[list[ActiveDownload], Field(max_length=1024)] = Field(default_factory=list)
+
+
+class HeartbeatResponse(ProtocolModel):
+    rps_quota: Annotated[float, Field(gt=0)]
+    threads: Annotated[int, Field(gt=0, le=1024)]
+    commands: list[Command] = Field(default_factory=list)
+
+
+class LeaseRequest(AgentRequest):
+    pass
+
+
+class ChunkLease(ProtocolModel):
+    chunk_id: int
+    start: Annotated[int, Field(ge=0)]
+    end: Annotated[int, Field(ge=0)]
+    next_id: Annotated[int, Field(ge=0)]
+    lease_until: AwareDatetime
+
+    @model_validator(mode="after")
+    def _check_range(self) -> Self:
+        if self.start > self.end:
+            raise ValueError("start must not exceed end")
+        if not self.start <= self.next_id <= self.end + 1:
+            raise ValueError("next_id must lie within [start, end + 1]")
+        return self
+
+
+class LeaseResponse(ProtocolModel):
+    """Либо блок, либо «подожди N секунд»: ровно одно из двух."""
+
+    chunk: ChunkLease | None = None
+    wait_s: Annotated[float, Field(gt=0)] | None = None
+
+    @model_validator(mode="after")
+    def _exactly_one(self) -> Self:
+        if (self.chunk is None) == (self.wait_s is None):
+            raise ValueError("exactly one of chunk and wait_s must be set")
+        return self
+
+
+class ItemResult(ProtocolModel):
+    """Результат проверки одного id. Текстовые поля очищены от NUL и управляющих символов."""
+
+    external_id: Annotated[int, Field(ge=0)]
+    status: ItemStatus
+    http_status: Annotated[int, Field(ge=100, le=599)] | None = None
+    title: Annotated[CleanLine, Field(max_length=2000)] | None = None
+    page_url: Annotated[CleanLine, Field(max_length=2048)] | None = None
+    file_url: Annotated[CleanLine, Field(max_length=2048)] | None = None
+    mime: Annotated[CleanLine, Field(max_length=100)] | None = None
+    size: Annotated[int, Field(ge=0)] | None = None
+    error: Annotated[CleanText, Field(max_length=2000)] | None = None
+
+
+class ProgressRequest(AgentRequest):
+    chunk_id: int
+    results: Annotated[list[ItemResult], Field(max_length=500)]
+    next_id: Annotated[int, Field(ge=0)]
+
+
+class ProgressResponse(ProtocolModel):
+    ok: bool = True
+    lease_until: AwareDatetime | None = None
+
+
+class DownloadClaimRequest(AgentRequest):
+    item_id: Annotated[int, Field(ge=0)]
+
+
+class DownloadClaimResponse(ProtocolModel):
+    granted: bool
+    download_id: int | None = None
+
+    @model_validator(mode="after")
+    def _id_only_when_granted(self) -> Self:
+        if self.granted != (self.download_id is not None):
+            raise ValueError("download_id must be set exactly when granted")
+        return self
+
+
+class DownloadDoneRequest(AgentRequest):
+    download_id: int
+    path: Annotated[CleanLine, Field(min_length=1, max_length=4096)]
+    size: Annotated[int, Field(ge=0)]
+    sha256: Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
+
+
+class CompleteRequest(AgentRequest):
+    chunk_id: int
+
+
+class FailRequest(AgentRequest):
+    chunk_id: int
+    reason: Annotated[CleanText, Field(min_length=1, max_length=1000)]
+
+
+__all__ = [
+    "ActiveDownload",
+    "AgentRequest",
+    "ChunkLease",
+    "Command",
+    "CompleteRequest",
+    "DownloadClaimRequest",
+    "DownloadClaimResponse",
+    "DownloadDoneRequest",
+    "ErrorResponse",
+    "FailRequest",
+    "HeartbeatRequest",
+    "HeartbeatResponse",
+    "ItemResult",
+    "LeaseRequest",
+    "LeaseResponse",
+    "OkResponse",
+    "ProgressRequest",
+    "ProgressResponse",
+    "ProtocolModel",
+    "RegisterRequest",
+    "RegisterResponse",
+    "ResourceSnapshot",
+    "clean_line",
+    "clean_text",
+]

@@ -18,7 +18,11 @@ from coordinator.db.models import Base
 from coordinator.db.session import create_engine, create_session_factory
 from coordinator.main import create_app
 from coordinator.seed import ADMIN_USERNAME, load_workers, run_seed
+from mock.domain.catalog import TRICKY_TITLES
+from shared.protocol import ItemResult
+from shared.statuses import ItemStatus
 from sqlalchemy import text
+from sqlalchemy.exc import DBAPIError
 
 pytestmark = pytest.mark.integration
 
@@ -168,5 +172,41 @@ async def test_seed_is_idempotent_and_keeps_the_admin_password(migrated: Stack) 
         )
         assert str(first_hash).startswith("$argon2id$")
         assert PASSWORD not in str(first_hash)
+    finally:
+        await engine.dispose()
+
+
+async def test_postgres_rejects_nul_but_accepts_every_cleaned_mock_title(migrated: Stack) -> None:
+    engine = create_engine(migrated.database_url)
+    insert_title = text(
+        "INSERT INTO media_metadata (item_id, title, page_url) VALUES (:item_id, :title, 'p')"
+    )
+    try:
+        async with engine.begin() as conn:
+            job_id = await conn.scalar(
+                text("INSERT INTO jobs (name, range_start) VALUES ('nul-check', 0) RETURNING id")
+            )
+            for external_id, title in enumerate(TRICKY_TITLES):
+                item_id = await conn.scalar(
+                    text(
+                        "INSERT INTO items (job_id, external_id) VALUES (:job, :ext) RETURNING id"
+                    ),
+                    {"job": job_id, "ext": external_id},
+                )
+                cleaned = ItemResult(external_id=external_id, status=ItemStatus.FOUND, title=title)
+                await conn.execute(insert_title, {"item_id": item_id, "title": cleaned.title})
+        async with engine.connect() as conn:
+            stored = await conn.scalar(text("SELECT count(*) FROM media_metadata"))
+        assert stored == len(TRICKY_TITLES)
+
+        raw_titles = [t for t in TRICKY_TITLES if "\x00" in t]
+        assert raw_titles, "в TRICKY_TITLES больше нет названия с NUL: тест потерял смысл"
+        with pytest.raises(DBAPIError):
+            async with engine.begin() as conn:
+                item_id = await conn.scalar(
+                    text("INSERT INTO items (job_id, external_id) VALUES (:j, 999) RETURNING id"),
+                    {"j": job_id},
+                )
+                await conn.execute(insert_title, {"item_id": item_id, "title": raw_titles[0]})
     finally:
         await engine.dispose()
