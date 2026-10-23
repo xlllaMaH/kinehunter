@@ -28,7 +28,9 @@ dev = [
 [tool.ruff]
 line-length = 100
 target-version = "py312"
-extend-exclude = ["frontend", "coordinator/migrations"]
+# versions/ генерирует Alembic (длинные строки, старый стиль), env.py остаётся под линтером
+extend-exclude = ["frontend", "coordinator/migrations/versions"]
+force-exclude = true
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B", "ASYNC", "T20"]
