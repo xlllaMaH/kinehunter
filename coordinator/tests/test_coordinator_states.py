@@ -142,3 +142,39 @@ def test_a_table_rejects_self_loops_and_foreign_targets() -> None:
     foreign = {DS.DOWNLOADING: [CS.DONE], DS.COMPLETED: [], DS.FAILED: []}
     with pytest.raises(ValueError, match="unknown target"):
         TransitionTable("foreign", DownloadStatus, foreign)  # type: ignore[arg-type]
+
+
+def test_item_rank_covers_every_status_and_orders_the_happy_path() -> None:
+    from coordinator.domain.states import ITEM_RANK, item_outranks
+
+    assert set(ITEM_RANK) == set(ItemStatus)
+    path = [
+        IS.PENDING,
+        IS.CHECKING,
+        IS.RATE_LIMITED,
+        IS.RETRY_WAIT,
+        IS.FAILED,
+        IS.FOUND,
+        IS.DOWNLOAD_QUEUED,
+        IS.DOWNLOADING,
+        IS.COMPLETED,
+    ]
+    for lower, higher in zip(path, path[1:], strict=False):
+        assert item_outranks(higher, lower)
+        assert not item_outranks(lower, higher)
+        assert not item_outranks(lower, lower)
+
+
+def test_final_outcomes_are_equally_mature_so_the_first_one_stays() -> None:
+    from coordinator.domain.states import item_outranks
+
+    outcomes = [IS.NOT_FOUND, IS.FORBIDDEN, IS.FOUND, IS.CANCELLED]
+    assert not any(item_outranks(a, b) for a in outcomes for b in outcomes)
+
+
+def test_a_failed_item_can_be_fixed_by_a_real_outcome_but_not_the_other_way() -> None:
+    from coordinator.domain.states import item_outranks
+
+    assert item_outranks(IS.NOT_FOUND, IS.FAILED)
+    assert not item_outranks(IS.FAILED, IS.NOT_FOUND)
+    assert not item_outranks(IS.CHECKING, IS.COMPLETED)
