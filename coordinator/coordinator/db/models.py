@@ -7,6 +7,7 @@ from typing import Any
 from shared.statuses import ChunkStatus, DownloadStatus, ItemStatus, JobStatus, WorkerStatus
 from sqlalchemy import (
     BigInteger,
+    Boolean,
     CheckConstraint,
     DateTime,
     Enum,
@@ -25,8 +26,10 @@ from sqlalchemy import (
     or_,
     text,
 )
-from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.dialects.postgresql import INET, JSONB
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
+
+from coordinator.domain.enums import EventLevel, OperationResult, RoleName
 
 # Единые имена ограничений и индексов: Alembic не придумывает их сам, миграции предсказуемы.
 NAMING_CONVENTION = {
@@ -272,3 +275,76 @@ class WorkerMetric(Model):
     worker_id: Mapped[int] = mapped_column(ForeignKey("workers.id", ondelete="CASCADE"))
     ts: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     metrics: Mapped[dict[str, Any]] = mapped_column(JSONB, default=dict)
+
+
+class User(Model):
+    """Пользователь веб-интерфейса. В базе только argon2-хеш пароля."""
+
+    __tablename__ = "users"
+    __table_args__ = (
+        CheckConstraint(
+            column("username") == func.lower(column("username")), name="username_lowercase"
+        ),
+        CheckConstraint(func.length(column("username")) > 0, name="username_not_empty"),
+    )
+
+    username: Mapped[str] = mapped_column(String(100), unique=True)
+    password_hash: Mapped[str] = mapped_column(String(255))
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, server_default=text("true"))
+    last_login_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class Role(Model):
+    """Справочник ролей; строки заводит seed (задача 2.18)."""
+
+    __tablename__ = "roles"
+
+    name: Mapped[RoleName] = mapped_column(status_enum(RoleName, "role_name"), unique=True)
+
+
+class UserRole(Model):
+    __tablename__ = "user_roles"
+    __table_args__ = (UniqueConstraint("user_id", "role_id", name="uq_user_roles_user_id_role_id"),)
+
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
+    role_id: Mapped[int] = mapped_column(ForeignKey("roles.id", ondelete="CASCADE"))
+
+
+class Event(Model):
+    """Системный журнал: что происходило с заданиями, блоками, агентами и id."""
+
+    __tablename__ = "events"
+
+    ts: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    level: Mapped[EventLevel] = mapped_column(
+        status_enum(EventLevel, "event_level"),
+        default=EventLevel.INFO,
+        server_default=EventLevel.INFO.value,
+    )
+    # Журнал переживает удаление сущностей, поэтому SET NULL
+    job_id: Mapped[int | None] = mapped_column(ForeignKey("jobs.id", ondelete="SET NULL"))
+    worker_id: Mapped[int | None] = mapped_column(ForeignKey("workers.id", ondelete="SET NULL"))
+    chunk_id: Mapped[int | None] = mapped_column(ForeignKey("range_chunks.id", ondelete="SET NULL"))
+    external_id: Mapped[int | None] = mapped_column(BigInteger)
+    operation: Mapped[str] = mapped_column(String(64))
+    result: Mapped[OperationResult] = mapped_column(status_enum(OperationResult, "event_result"))
+    error_code: Mapped[str | None] = mapped_column(String(64))
+    message: Mapped[str | None] = mapped_column(Text)
+    details: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
+
+
+class AuditLog(Model):
+    """Действия пользователей. Секреты в details не пишем (маскирование в задаче 6.22)."""
+
+    __tablename__ = "audit_log"
+
+    ts: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    # Копия имени: запись остаётся понятной после удаления пользователя и при неудачном входе
+    username: Mapped[str | None] = mapped_column(String(100))
+    action: Mapped[str] = mapped_column(String(64))
+    target_type: Mapped[str | None] = mapped_column(String(32))
+    target_id: Mapped[str | None] = mapped_column(String(64))
+    result: Mapped[OperationResult] = mapped_column(status_enum(OperationResult, "audit_result"))
+    ip: Mapped[str | None] = mapped_column(INET)
+    details: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
