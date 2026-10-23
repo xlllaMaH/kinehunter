@@ -1,0 +1,73 @@
+"""Агенты: регистрация по имени и отметка heartbeat. Коммитит вызывающий код, не репозиторий."""
+
+from dataclasses import dataclass
+
+from shared.statuses import WorkerStatus
+from sqlalchemy import case, func, literal, literal_column, select, update
+from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from coordinator.db.models import Worker
+
+_COLUMNS = Worker.__table__.c
+
+
+@dataclass(frozen=True)
+class Registration:
+    worker: Worker
+    created: bool  # False: агент уже был в базе (засеян из stand.yaml или регистрировался раньше)
+
+
+def _online_unless_disabled():
+    """Отключённый оператором агент онлайн не становится, остальные становятся online."""
+    return case(
+        (_COLUMNS.status == WorkerStatus.DISABLED, literal(WorkerStatus.DISABLED.value)),
+        else_=literal(WorkerStatus.ONLINE.value),
+    )
+
+
+async def get_by_id(session: AsyncSession, worker_id: int) -> Worker | None:
+    return await session.get(Worker, worker_id)
+
+
+async def get_by_name(session: AsyncSession, name: str) -> Worker | None:
+    return await session.scalar(select(Worker).where(Worker.name == name))
+
+
+async def register(
+    session: AsyncSession, *, name: str, threads: int, version: str | None = None
+) -> Registration:
+    """Находит агента по имени или создаёт его; одним запросом, поэтому безопасно при гонке.
+
+    Для существующего агента число потоков не меняется: его задаёт координатор (stand.yaml и
+    ответ на heartbeat), а не агент. Версия обновляется, если агент её прислал.
+    """
+    stmt = insert(Worker).values(
+        name=name,
+        threads=threads,
+        version=version,
+        status=WorkerStatus.ONLINE,
+        last_heartbeat=func.clock_timestamp(),
+    )
+    stmt = stmt.on_conflict_do_update(
+        index_elements=["name"],
+        set_={
+            "version": func.coalesce(stmt.excluded.version, _COLUMNS.version),
+            "status": _online_unless_disabled(),
+            "last_heartbeat": func.clock_timestamp(),
+        },
+    ).returning(Worker, literal_column("(xmax = 0)").label("created"))
+    row = (await session.execute(stmt, execution_options={"populate_existing": True})).one()
+    return Registration(worker=row.Worker, created=row.created)
+
+
+async def touch_heartbeat(session: AsyncSession, worker_id: int) -> WorkerStatus | None:
+    """Отмечает heartbeat. Возвращает статус агента или None, если такого агента нет."""
+    result = await session.execute(
+        update(Worker)
+        .where(Worker.id == worker_id)
+        .values(last_heartbeat=func.clock_timestamp(), status=_online_unless_disabled())
+        .returning(Worker.status)
+        .execution_options(synchronize_session=False)
+    )
+    return result.scalar_one_or_none()

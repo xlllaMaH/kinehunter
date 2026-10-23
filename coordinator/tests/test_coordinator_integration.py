@@ -5,19 +5,17 @@
 """
 
 import asyncio
-from collections.abc import Iterator
-from dataclasses import dataclass
-from pathlib import Path
 
 import httpx
 import pytest
 from alembic import command
 from alembic.config import Config
-from coordinator.config import Settings, get_settings
+from coordinator.config import Settings
 from coordinator.db.models import Base
 from coordinator.db.session import create_engine, create_session_factory
 from coordinator.main import create_app
 from coordinator.seed import ADMIN_USERNAME, load_workers, run_seed
+from coordinator_stack import ALEMBIC_INI, ROOT, Stack
 from mock.domain.catalog import TRICKY_TITLES
 from shared.protocol import ItemResult
 from shared.statuses import ItemStatus
@@ -26,51 +24,7 @@ from sqlalchemy.exc import DBAPIError
 
 pytestmark = pytest.mark.integration
 
-ROOT = Path(__file__).resolve().parents[2]
-ALEMBIC_INI = ROOT / "coordinator" / "alembic.ini"
 PASSWORD = "integration-pass"
-
-
-@dataclass(frozen=True)
-class Stack:
-    database_url: str
-    redis_url: str
-
-
-@pytest.fixture(scope="module")
-def stack() -> Iterator[Stack]:
-    try:
-        import docker
-
-        docker.from_env().ping()
-    except Exception:
-        pytest.skip("Docker is not available")
-
-    from testcontainers.community.postgres import PostgresContainer
-    from testcontainers.community.redis import RedisContainer
-
-    with (
-        PostgresContainer("postgres:16", driver="asyncpg") as postgres,
-        RedisContainer("redis:7") as redis,
-    ):
-        host = redis.get_container_host_ip()
-        port = redis.get_exposed_port(6379)
-        yield Stack(
-            database_url=postgres.get_connection_url(),
-            redis_url=f"redis://{host}:{port}/0",
-        )
-
-
-@pytest.fixture(scope="module")
-def migrated(stack: Stack) -> Iterator[Stack]:
-    """Чистая база с применёнными миграциями. Alembic берёт URL из окружения, как в проде."""
-    with pytest.MonkeyPatch.context() as env:
-        env.setenv("DATABASE_URL", stack.database_url)
-        env.setenv("REDIS_URL", stack.redis_url)
-        get_settings.cache_clear()
-        command.upgrade(Config(str(ALEMBIC_INI)), "head")
-        yield stack
-        get_settings.cache_clear()
 
 
 def query(url: str, sql: str) -> list[tuple[object, ...]]:
