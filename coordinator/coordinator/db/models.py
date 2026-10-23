@@ -4,7 +4,7 @@ from datetime import datetime
 from enum import StrEnum
 from typing import Any
 
-from shared.statuses import JobStatus
+from shared.statuses import ChunkStatus, JobStatus
 from sqlalchemy import (
     BigInteger,
     CheckConstraint,
@@ -17,7 +17,10 @@ from sqlalchemy import (
     MetaData,
     String,
     UniqueConstraint,
+    and_,
+    column,
     func,
+    or_,
     text,
 )
 from sqlalchemy.dialects.postgresql import JSONB
@@ -107,3 +110,48 @@ class JobWorker(Model):
     # Таблица workers появится в задаче 2.09; внешний ключ по имени, порядок определения не важен.
     worker_id: Mapped[int] = mapped_column(ForeignKey("workers.id", ondelete="CASCADE"))
     threads: Mapped[int | None] = mapped_column(Integer)
+
+
+class RangeChunk(Model):
+    """Блок диапазона id, который выдаётся агентам в аренду.
+
+    Границы start и end включительно; next_id — первый ещё не обработанный id
+    (после последнего id равен end + 1). Уникальность и индексы добавляются в задаче 2.11.
+    """
+
+    __tablename__ = "range_chunks"
+    __table_args__ = (
+        # end — зарезервированное слово SQL: выражения через column(), чтобы имя квотировалось
+        CheckConstraint(column("start") >= 0, name="start_nonnegative"),
+        CheckConstraint(column("start") <= column("end"), name="range_order"),
+        CheckConstraint(
+            and_(column("next_id") >= column("start"), column("next_id") <= column("end") + 1),
+            name="next_id_in_range",
+        ),
+        CheckConstraint(column("attempt") >= 0, name="attempt_nonnegative"),
+        # выданный блок обязан знать арендатора и срок аренды
+        CheckConstraint(
+            or_(
+                column("status") != ChunkStatus.LEASED.value,
+                and_(
+                    column("leased_by").is_not(None),
+                    column("lease_expires_at").is_not(None),
+                ),
+            ),
+            name="lease_has_owner_and_deadline",
+        ),
+    )
+
+    job_id: Mapped[int] = mapped_column(ForeignKey("jobs.id", ondelete="CASCADE"))
+    start: Mapped[int] = mapped_column(BigInteger)
+    end: Mapped[int] = mapped_column(BigInteger)
+    next_id: Mapped[int] = mapped_column(BigInteger)
+    status: Mapped[ChunkStatus] = mapped_column(
+        status_enum(ChunkStatus, "chunk_status"),
+        default=ChunkStatus.PENDING,
+        server_default=ChunkStatus.PENDING.value,
+    )
+    # Удаление агента не должно удалять блоки: арендатор просто обнуляется.
+    leased_by: Mapped[int | None] = mapped_column(ForeignKey("workers.id", ondelete="SET NULL"))
+    lease_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    attempt: Mapped[int] = mapped_column(Integer, default=0, server_default=text("0"))
