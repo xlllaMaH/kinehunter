@@ -1,8 +1,26 @@
 """Таблицы координатора (SQLAlchemy 2.0, стиль Mapped). Время везде timestamptz, то есть UTC."""
 
 from datetime import datetime
+from enum import StrEnum
+from typing import Any
 
-from sqlalchemy import BigInteger, DateTime, Identity, MetaData, func
+from shared.statuses import JobStatus
+from sqlalchemy import (
+    BigInteger,
+    CheckConstraint,
+    DateTime,
+    Enum,
+    ForeignKey,
+    Identity,
+    Index,
+    Integer,
+    MetaData,
+    String,
+    UniqueConstraint,
+    func,
+    text,
+)
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 # Единые имена ограничений и индексов: Alembic не придумывает их сам, миграции предсказуемы.
@@ -31,3 +49,61 @@ class Model(Base):
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False
     )
+
+
+def status_enum(enum: type[StrEnum], name: str) -> Enum:
+    """Статус как VARCHAR(32) + CHECK по значениям enum (не нативный ENUM Postgres).
+
+    Новый статус добавляется обычной миграцией; в БД лежат значения ("created"), не имена.
+    """
+    return Enum(
+        enum,
+        name=name,
+        native_enum=False,
+        create_constraint=True,
+        length=32,
+        values_callable=lambda e: [member.value for member in e],
+    )
+
+
+class Job(Model):
+    __tablename__ = "jobs"
+    __table_args__ = (
+        CheckConstraint("range_start >= 0", name="range_start_nonnegative"),
+        CheckConstraint("range_end IS NULL OR range_end >= range_start", name="range_order"),
+        CheckConstraint("chunk_size > 0", name="chunk_size_positive"),
+        Index("ix_jobs_status", "status"),
+    )
+
+    name: Mapped[str] = mapped_column(String(200))
+    # Границы диапазона включительно; range_end NULL означает бесконечный диапазон.
+    range_start: Mapped[int] = mapped_column(BigInteger)
+    range_end: Mapped[int | None] = mapped_column(BigInteger)
+    status: Mapped[JobStatus] = mapped_column(
+        status_enum(JobStatus, "job_status"),
+        default=JobStatus.CREATED,
+        server_default=JobStatus.CREATED.value,
+    )
+    chunk_size: Mapped[int] = mapped_column(Integer, default=1000, server_default=text("1000"))
+    # Лимиты и стоп-условия (RPS, потоки, время...); схему проверяет Pydantic в сервисе заданий.
+    limits: Mapped[dict[str, Any]] = mapped_column(
+        JSONB, default=dict, server_default=text("'{}'::jsonb")
+    )
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class JobWorker(Model):
+    """Агент, подключённый к заданию, и его число потоков именно для этого задания."""
+
+    __tablename__ = "job_workers"
+    __table_args__ = (
+        UniqueConstraint("job_id", "worker_id", name="uq_job_workers_job_id_worker_id"),
+        CheckConstraint("threads IS NULL OR threads > 0", name="threads_positive"),
+        Index("ix_job_workers_worker_id", "worker_id"),
+    )
+
+    job_id: Mapped[int] = mapped_column(ForeignKey("jobs.id", ondelete="CASCADE"))
+    # Таблица workers появится в задаче 2.09; внешний ключ по имени, порядок определения не важен.
+    worker_id: Mapped[int] = mapped_column(ForeignKey("workers.id", ondelete="CASCADE"))
+    threads: Mapped[int | None] = mapped_column(Integer)
