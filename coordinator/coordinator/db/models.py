@@ -149,6 +149,14 @@ class RangeChunk(Model):
         # (job_id, status, start): lease берёт свободные блоки задания сразу в порядке start,
         # не перебирая выполненные; запросы только по (job_id, status) тоже используют индекс
         Index("ix_range_chunks_job_id_status_start", "job_id", "status", "start"),
+        # Выданных блоков всегда мало (не больше числа агентов), а индекс только по ним. Он
+        # обслуживает heartbeat (аренды агента) и reaper (просроченные аренды перебираются
+        # по этому же крошечному индексу, отдельный индекс по сроку только замедлял бы lease).
+        Index(
+            "ix_range_chunks_leased_by_active",
+            "leased_by",
+            postgresql_where=text("status = 'leased'"),
+        ),
     )
 
     job_id: Mapped[int] = mapped_column(ForeignKey("jobs.id", ondelete="CASCADE"))
@@ -222,6 +230,10 @@ class Download(Model):
             unique=True,
             postgresql_where=text("status = 'downloading'"),
         ),
+        # история попыток элемента и быстрое каскадное удаление элементов. Загрузки пропавшего
+        # агента (reaper) отдельного индекса не требуют: активных мало, и их перебирает
+        # частичный уникальный индекс выше.
+        Index("ix_downloads_item_id", "item_id"),
     )
 
     item_id: Mapped[int] = mapped_column(ForeignKey("items.id", ondelete="CASCADE"))
@@ -311,7 +323,10 @@ class Role(Model):
 
 class UserRole(Model):
     __tablename__ = "user_roles"
-    __table_args__ = (UniqueConstraint("user_id", "role_id", name="uq_user_roles_user_id_role_id"),)
+    __table_args__ = (
+        UniqueConstraint("user_id", "role_id", name="uq_user_roles_user_id_role_id"),
+        Index("ix_user_roles_role_id", "role_id"),  # у кого есть роль, каскад по ролям
+    )
 
     user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
     role_id: Mapped[int] = mapped_column(ForeignKey("roles.id", ondelete="CASCADE"))
@@ -324,6 +339,9 @@ class Event(Model):
     __table_args__ = (
         Index("ix_events_ts", "ts"),
         Index("ix_events_job_id_ts", "job_id", "ts"),
+        # ON DELETE SET NULL: без этих индексов удаление блока или агента сканирует весь журнал
+        Index("ix_events_chunk_id", "chunk_id", postgresql_where=text("chunk_id IS NOT NULL")),
+        Index("ix_events_worker_id", "worker_id", postgresql_where=text("worker_id IS NOT NULL")),
     )
 
     ts: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
@@ -348,7 +366,11 @@ class AuditLog(Model):
     """Действия пользователей. Секреты в details не пишем (маскирование в задаче 6.22)."""
 
     __tablename__ = "audit_log"
-    __table_args__ = (Index("ix_audit_log_ts", "ts"),)
+    __table_args__ = (
+        Index("ix_audit_log_ts", "ts"),
+        # ON DELETE SET NULL при удалении пользователя
+        Index("ix_audit_log_user_id", "user_id", postgresql_where=text("user_id IS NOT NULL")),
+    )
 
     ts: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))

@@ -1,6 +1,8 @@
 import pytest
 from coordinator.db.models import Base
 from sqlalchemy import UniqueConstraint
+from sqlalchemy.dialects import postgresql
+from sqlalchemy.schema import CreateIndex
 
 
 def unique_constraints(table: str) -> dict[str, list[str]]:
@@ -57,3 +59,41 @@ def test_all_unique_and_index_names_follow_the_convention() -> None:
         for name in indexes(table.name):
             assert name.startswith(("ix_", "uq_")), name
             assert f"{table.name}_" in name, name
+
+
+def index_ddl(table: str, name: str) -> str:
+    index = next(i for i in Base.metadata.tables[table].indexes if i.name == name)
+    return str(CreateIndex(index).compile(dialect=postgresql.dialect()))
+
+
+@pytest.mark.parametrize(
+    ("table", "name", "tail"),
+    [
+        ("range_chunks", "ix_range_chunks_leased_by_active", "(leased_by) WHERE status = 'leased'"),
+        ("user_roles", "ix_user_roles_role_id", "(role_id)"),
+        ("downloads", "ix_downloads_item_id", "(item_id)"),
+        ("events", "ix_events_chunk_id", "(chunk_id) WHERE chunk_id IS NOT NULL"),
+        ("events", "ix_events_worker_id", "(worker_id) WHERE worker_id IS NOT NULL"),
+        ("audit_log", "ix_audit_log_user_id", "(user_id) WHERE user_id IS NOT NULL"),
+    ],
+)
+def test_supporting_indexes_are_partial_where_expected(table: str, name: str, tail: str) -> None:
+    assert index_ddl(table, name).endswith(f"ON {table} {tail}")
+
+
+def test_every_set_null_foreign_key_is_backed_by_an_index_or_a_unique_constraint() -> None:
+    """Столбец с ON DELETE SET NULL/CASCADE без индекса превращает удаление в полный перебор."""
+    # осознанные исключения: удаление агентов редкое, а таблицы files и downloads невелики
+    skipped = {("downloads", "worker_id"), ("files", "worker_id"), ("range_chunks", "leased_by")}
+    for table in Base.metadata.sorted_tables:
+        indexed: set[str] = set()
+        for index in table.indexes:
+            indexed.add(index.columns.values()[0].name)
+        for constraint in table.constraints:
+            if isinstance(constraint, UniqueConstraint):
+                indexed.add(constraint.columns.values()[0].name)
+        for fk in table.foreign_keys:
+            column = fk.parent.name
+            if (table.name, column) in skipped:
+                continue
+            assert column in indexed or fk.parent.primary_key, f"{table.name}.{column} без индекса"
