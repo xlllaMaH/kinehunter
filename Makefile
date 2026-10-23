@@ -1,7 +1,7 @@
 SHELL := bash
 .DEFAULT_GOAL := help
 
-.PHONY: help install up down logs lint fmt test migrate
+.PHONY: help install up down logs lint fmt test migrate seed
 
 help: ## Показать список команд
 	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  make %-10s %s\n", $$1, $$2}'
@@ -36,3 +36,6 @@ test: ## Запустить тесты
 
 migrate: .env ## Применить миграции Alembic (alembic upgrade head)
 	set -a && . ./.env && set +a && cd coordinator && uv run alembic upgrade head
+
+seed: .env ## Создать роли, admin и агентов из stand.yaml (идемпотентно)
+	set -a && . ./.env && set +a && cd coordinator && STAND_FILE=../stand.yaml uv run python -m coordinator.seed
