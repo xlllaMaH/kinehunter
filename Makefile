@@ -13,8 +13,10 @@ help: ## Показать список команд
 install: ## Поставить зависимости (uv sync)
 	uv sync
 
-up: .env ## Поднять стенд (docker compose up -d --wait)
+up: .env ## Поднять стенд и применить миграции (docker compose up -d --wait)
 	docker compose up -d --wait
+	@# up --wait не ждёт одноразовый migrate: ждём сами, код выхода миграции становится кодом make
+	docker compose wait migrate
 
 down: ## Остановить стенд (данные БД сохраняются)
 	docker compose down
