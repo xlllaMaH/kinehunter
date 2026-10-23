@@ -18,7 +18,7 @@
 6. Если по ходу выясняется, что план надо поменять (задача лишняя, не хватает задачи, решение не работает) — остановись, объясни и предложи правку этого файла. Не меняй архитектуру молча.
 7. Не добавляй зависимости, сервисы и технологии вне стека без согласования. Брокеры сообщений (Kafka, RabbitMQ) в проекте осознанно не используются.
 
-**Текущее состояние:** этапы 0 и 1 закрыты (мок v1 готов). Дальше этап 2: 2.01 (зависимости координатора).
+**Текущее состояние:** этапы 0 и 1 закрыты. Этап 2: закрыты 2.01–2.11 и 2.11.2 (ветка `feat/stage-2-db-models`, блок моделей готов), дальше 2.12 (Alembic, ветка `feat/stage-2-migrations`). Задача 3.02 (`shared/statuses.py`) сделана досрочно.
 
 ### Жёсткие правила (инварианты)
 
@@ -339,17 +339,18 @@ SIGTERM: перестать брать новое, отправить после
 
 Итог: координатор стартует, подключается к Postgres (SQLAlchemy) и Redis, `/health` проверяет обе связи, таблицы созданы миграцией Alembic.
 
-- [ ] **2.01** Зависимости: sqlalchemy[asyncio], asyncpg, alembic, redis, pydantic-settings
-- [ ] **2.02** `config.py`: `DATABASE_URL`, `REDIS_URL` и прочее из env
-- [ ] **2.03** `db/session.py`: async engine, `async_sessionmaker`, зависимость `get_session`
-- [ ] **2.04** Базовая модель с `id`, `created_at`, `updated_at` в UTC
-- [ ] **2.05** Модели `jobs`, `job_workers`
-- [ ] **2.06** Модель `range_chunks`
-- [ ] **2.07** Модели `items`, `media_metadata`
-- [ ] **2.08** Модели `downloads`, `files`
-- [ ] **2.09** Модели `workers`, `worker_metrics`
-- [ ] **2.10** Модели `events`, `audit_log`, `users`, `roles`, `user_roles`
-- [ ] **2.11** Уникальные ограничения и индексы `range_chunks(job_id, status)`, `items(job_id, status)`
+- [x] **2.01** Зависимости: sqlalchemy[asyncio], asyncpg, alembic, redis, pydantic-settings
+- [x] **2.02** `config.py`: `DATABASE_URL`, `REDIS_URL` и прочее из env
+- [x] **2.03** `db/session.py`: async engine, `async_sessionmaker`, зависимость `get_session`
+- [x] **2.04** Базовая модель с `id`, `created_at`, `updated_at` в UTC
+- [x] **2.05** Модели `jobs`, `job_workers`
+- [x] **2.06** Модель `range_chunks`
+- [x] **2.07** Модели `items`, `media_metadata`
+- [x] **2.08** Модели `downloads`, `files`
+- [x] **2.09** Модели `workers`, `worker_metrics`
+- [x] **2.10** Модели `events`, `audit_log`, `users`, `roles`, `user_roles`
+- [x] **2.11** Уникальные ограничения и индексы `range_chunks(job_id, status, start)` (для `lease` в порядке `start`), `items(job_id, status)`, журналы `events(ts)`, `events(job_id, ts)`, `audit_log(ts)`
+- [x] **2.11.2** Вспомогательные индексы под каскады FK и reaper/heartbeat: `events(chunk_id)`, `events(worker_id)`, `audit_log(user_id)`, `downloads(item_id)`, `user_roles(role_id)`, частичный `range_chunks(leased_by) WHERE status='leased'`; тест-сторож «у каждого FK есть индекс»
 - [ ] **2.12** `alembic init -t async`, `env.py` берёт URL из config и metadata из models
 - [ ] **2.13** Первая миграция через autogenerate, проверить вручную
 - [ ] **2.14** Сервис `migrate` в compose: `alembic upgrade head` до старта координатора
@@ -366,7 +367,7 @@ SIGTERM: перестать брать новое, отправить после
 **Логика (без БД)**
 
 - [ ] **3.01** `shared/protocol.py`: Pydantic-схемы запросов и ответов из таблицы «Для агента»
-- [ ] **3.02** `shared/statuses.py`: enum статусов job, chunk, item
+- [x] **3.02** `shared/statuses.py`: enum статусов job, chunk, item
 - [ ] **3.03** `domain/ranges.py`: парсер `[A,B]`, `A`, `[A,]`, пусто, `--from/--to` + валидация
 - [ ] **3.04** `domain/chunking.py`: нарезка по `chunk_size`; для бесконечного — следующие N блоков
 - [ ] **3.05** `domain/states.py`: разрешённые переходы статусов
