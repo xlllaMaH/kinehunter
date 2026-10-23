@@ -5,6 +5,7 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 
+from coordinator.api import health
 from coordinator.config import Settings, get_settings
 from coordinator.db.session import create_engine, create_session_factory
 from coordinator.redis import create_redis
@@ -26,7 +27,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             await redis.aclose()
             await engine.dispose()
 
-    return FastAPI(title="Video discovery coordinator", lifespan=lifespan)
+    application = FastAPI(title="Video discovery coordinator", lifespan=lifespan)
+    application.include_router(health.router)
+    return application
 
 
 app = create_app()
