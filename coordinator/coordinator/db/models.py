@@ -4,7 +4,7 @@ from datetime import datetime
 from enum import StrEnum
 from typing import Any
 
-from shared.statuses import ChunkStatus, JobStatus
+from shared.statuses import ChunkStatus, ItemStatus, JobStatus
 from sqlalchemy import (
     BigInteger,
     CheckConstraint,
@@ -15,7 +15,9 @@ from sqlalchemy import (
     Index,
     Integer,
     MetaData,
+    SmallInteger,
     String,
+    Text,
     UniqueConstraint,
     and_,
     column,
@@ -155,3 +157,44 @@ class RangeChunk(Model):
     leased_by: Mapped[int | None] = mapped_column(ForeignKey("workers.id", ondelete="SET NULL"))
     lease_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     attempt: Mapped[int] = mapped_column(Integer, default=0, server_default=text("0"))
+
+
+class Item(Model):
+    """Результат проверки одного id внутри задания. Уникальность и индексы — в задаче 2.11."""
+
+    __tablename__ = "items"
+    __table_args__ = (
+        CheckConstraint(column("attempts") >= 0, name="attempts_nonnegative"),
+        CheckConstraint(
+            or_(
+                column("http_status").is_(None),
+                and_(column("http_status") >= 100, column("http_status") <= 599),
+            ),
+            name="http_status_range",
+        ),
+    )
+
+    job_id: Mapped[int] = mapped_column(ForeignKey("jobs.id", ondelete="CASCADE"))
+    external_id: Mapped[int] = mapped_column(BigInteger)
+    status: Mapped[ItemStatus] = mapped_column(
+        status_enum(ItemStatus, "item_status"),
+        default=ItemStatus.PENDING,
+        server_default=ItemStatus.PENDING.value,
+    )
+    http_status: Mapped[int | None] = mapped_column(SmallInteger)
+    attempts: Mapped[int] = mapped_column(Integer, default=0, server_default=text("0"))
+    error: Mapped[str | None] = mapped_column(Text)
+
+
+class MediaMetadata(Model):
+    """Что нашли на странице видео: одна запись на элемент."""
+
+    __tablename__ = "media_metadata"
+    __table_args__ = (CheckConstraint(column("size") >= 0, name="size_nonnegative"),)
+
+    item_id: Mapped[int] = mapped_column(ForeignKey("items.id", ondelete="CASCADE"), unique=True)
+    title: Mapped[str | None] = mapped_column(Text)
+    page_url: Mapped[str] = mapped_column(Text)
+    file_url: Mapped[str | None] = mapped_column(Text)  # у страницы без ссылки на скачивание NULL
+    mime: Mapped[str | None] = mapped_column(String(100))
+    size: Mapped[int | None] = mapped_column(BigInteger)
