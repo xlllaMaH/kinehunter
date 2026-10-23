@@ -4,7 +4,7 @@ from datetime import datetime
 from enum import StrEnum
 from typing import Any
 
-from shared.statuses import ChunkStatus, ItemStatus, JobStatus
+from shared.statuses import ChunkStatus, DownloadStatus, ItemStatus, JobStatus
 from sqlalchemy import (
     BigInteger,
     CheckConstraint,
@@ -198,3 +198,44 @@ class MediaMetadata(Model):
     file_url: Mapped[str | None] = mapped_column(Text)  # у страницы без ссылки на скачивание NULL
     mime: Mapped[str | None] = mapped_column(String(100))
     size: Mapped[int | None] = mapped_column(BigInteger)
+
+
+class Download(Model):
+    """Попытка скачать файл элемента. Одновременно активна не больше одной на элемент."""
+
+    __tablename__ = "downloads"
+    __table_args__ = (
+        CheckConstraint(column("bytes_done") >= 0, name="bytes_done_nonnegative"),
+        # claim = INSERT ... ON CONFLICT DO NOTHING: второй агент не может начать ту же загрузку
+        Index(
+            "uq_downloads_item_id_active",
+            "item_id",
+            unique=True,
+            postgresql_where=text("status = 'downloading'"),
+        ),
+    )
+
+    item_id: Mapped[int] = mapped_column(ForeignKey("items.id", ondelete="CASCADE"))
+    worker_id: Mapped[int | None] = mapped_column(ForeignKey("workers.id", ondelete="SET NULL"))
+    status: Mapped[DownloadStatus] = mapped_column(
+        status_enum(DownloadStatus, "download_status"),
+        default=DownloadStatus.DOWNLOADING,
+        server_default=DownloadStatus.DOWNLOADING.value,
+    )
+    bytes_done: Mapped[int] = mapped_column(BigInteger, default=0, server_default=text("0"))
+
+
+class File(Model):
+    """Готовый проверенный файл. Колонки s3_key и uploaded_at добавит этап 11."""
+
+    __tablename__ = "files"
+    __table_args__ = (
+        CheckConstraint(column("size") >= 0, name="size_nonnegative"),
+        CheckConstraint(text("sha256 ~ '^[0-9a-f]{64}$'"), name="sha256_is_lowercase_hex"),
+    )
+
+    download_id: Mapped[int] = mapped_column(ForeignKey("downloads.id", ondelete="CASCADE"))
+    worker_id: Mapped[int | None] = mapped_column(ForeignKey("workers.id", ondelete="SET NULL"))
+    path: Mapped[str] = mapped_column(Text)
+    size: Mapped[int] = mapped_column(BigInteger)
+    sha256: Mapped[str] = mapped_column(String(64))

@@ -2,7 +2,7 @@ import re
 from enum import StrEnum
 
 import pytest
-from shared.statuses import ChunkStatus, ItemStatus, JobStatus
+from shared.statuses import ChunkStatus, DownloadStatus, ItemStatus, JobStatus
 
 PLAN_JOB = "created validating running pausing paused stopping stopped completed failed"
 PLAN_ITEM = (
@@ -23,7 +23,11 @@ def test_chunk_statuses() -> None:
     assert [s.value for s in ChunkStatus] == ["pending", "leased", "done", "failed"]
 
 
-@pytest.mark.parametrize("enum", [JobStatus, ChunkStatus, ItemStatus])
+def test_download_statuses() -> None:
+    assert [s.value for s in DownloadStatus] == ["downloading", "completed", "failed"]
+
+
+@pytest.mark.parametrize("enum", [JobStatus, ChunkStatus, DownloadStatus, ItemStatus])
 def test_values_are_unique_lowercase_snake_case_strings(enum: type[StrEnum]) -> None:
     values = [s.value for s in enum]
     assert len(values) == len(set(values))

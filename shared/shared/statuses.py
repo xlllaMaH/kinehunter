@@ -22,6 +22,12 @@ class ChunkStatus(StrEnum):
     FAILED = "failed"  # агент не смог обработать (fail)
 
 
+class DownloadStatus(StrEnum):
+    DOWNLOADING = "downloading"  # агент получил claim и качает
+    COMPLETED = "completed"  # файл проверен и сохранён
+    FAILED = "failed"  # ошибка или агент пропал (reaper)
+
+
 class ItemStatus(StrEnum):
     PENDING = "pending"
     CHECKING = "checking"
