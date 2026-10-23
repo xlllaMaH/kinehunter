@@ -1,20 +1,29 @@
-"""Блоки диапазона: создание пачки. Коммитит вызывающий код, не репозиторий."""
+"""Блоки диапазона: создание пачки и выдача блока агенту. Коммитит вызывающий код."""
 
 from collections.abc import Sequence
+from datetime import timedelta
 
-from sqlalchemy import select
+from shared.statuses import ChunkStatus, JobStatus, WorkerStatus
+from sqlalchemy import and_, exists, func, or_, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from coordinator.db.models import Job, RangeChunk
+from coordinator.db.models import Job, JobWorker, RangeChunk, Worker
 from coordinator.domain.chunking import ChunkSpec
 
 # asyncpg принимает не больше 32767 параметров в запросе; на блок идёт 4 параметра
 _INSERT_BATCH = 5000
 
+# Три пропущенных heartbeat (по 5 с) и запас: заминка не отнимает блок, падение видно за полминуты
+DEFAULT_LEASE_SECONDS = 30
+
 
 class JobNotFoundError(LookupError):
     """Задания с таким id нет."""
+
+
+class WorkerNotFoundError(LookupError):
+    """Агента с таким id нет."""
 
 
 class ChunkOverlapError(ValueError):
@@ -97,3 +106,63 @@ async def create_many(session: AsyncSession, job_id: int, specs: Sequence[ChunkS
         )
         created += len((await session.execute(stmt)).all())
     return created
+
+
+def _job_is_open_to(worker_id: int):
+    """Задание выполняется и либо открыто всем агентам, либо агент в его списке (job_workers)."""
+    has_list = exists().where(JobWorker.job_id == Job.id)
+    in_list = exists().where(JobWorker.job_id == Job.id, JobWorker.worker_id == worker_id)
+    return and_(Job.status == JobStatus.RUNNING, or_(~has_list, in_list))
+
+
+async def lease(
+    session: AsyncSession, *, worker_id: int, lease_seconds: int = DEFAULT_LEASE_SECONDS
+) -> RangeChunk | None:
+    """Выдаёт агенту один блок в аренду или None, если выдавать нечего.
+
+    Берётся блок выполняющегося задания, доступного этому агенту: сначала с истёкшей арендой
+    (брошенный упавшим агентом, он всегда левее ещё не тронутых), затем свободный. Среди
+    кандидатов побеждает меньший номер задания и меньший `start`. Блок захватывается через
+    `FOR UPDATE SKIP LOCKED`: параллельный запрос не ждёт и не получает тот же блок, а берёт
+    следующий. Каждая выдача увеличивает `attempt`. Агент без права на блоки (disabled)
+    ничего не получает.
+    """
+    if lease_seconds <= 0:
+        raise ValueError("lease_seconds must be positive")
+    status = await session.scalar(select(Worker.status).where(Worker.id == worker_id))
+    if status is None:
+        raise WorkerNotFoundError(f"worker {worker_id} does not exist")
+    if status is WorkerStatus.DISABLED:
+        return None
+
+    now = func.clock_timestamp()
+    candidates = (
+        and_(RangeChunk.status == ChunkStatus.LEASED, RangeChunk.lease_expires_at < now),
+        RangeChunk.status == ChunkStatus.PENDING,
+    )
+    for condition in candidates:
+        picked = (
+            select(RangeChunk.id)
+            .join(Job, Job.id == RangeChunk.job_id)
+            .where(_job_is_open_to(worker_id), condition)
+            .order_by(RangeChunk.job_id, RangeChunk.start)
+            .limit(1)
+            .with_for_update(skip_locked=True, of=RangeChunk)
+            .scalar_subquery()
+        )
+        stmt = (
+            update(RangeChunk)
+            .where(RangeChunk.id == picked)
+            .values(
+                status=ChunkStatus.LEASED,
+                leased_by=worker_id,
+                lease_expires_at=now + timedelta(seconds=lease_seconds),
+                attempt=RangeChunk.attempt + 1,
+            )
+            .returning(RangeChunk)
+            .execution_options(populate_existing=True, synchronize_session=False)
+        )
+        chunk = (await session.execute(stmt)).scalar_one_or_none()
+        if chunk is not None:
+            return chunk
+    return None
