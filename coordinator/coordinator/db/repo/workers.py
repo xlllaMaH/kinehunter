@@ -71,3 +71,13 @@ async def touch_heartbeat(session: AsyncSession, worker_id: int) -> WorkerStatus
         .execution_options(synchronize_session=False)
     )
     return result.scalar_one_or_none()
+
+
+async def set_token_hash(session: AsyncSession, worker_id: int, token_hash: str) -> None:
+    """Сохраняет хеш нового токена агента; прежний токен перестаёт подходить."""
+    await session.execute(
+        update(Worker)
+        .where(Worker.id == worker_id)
+        .values(token_hash=token_hash)
+        .execution_options(synchronize_session=False)
+    )

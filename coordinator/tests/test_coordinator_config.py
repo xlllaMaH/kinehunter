@@ -52,3 +52,30 @@ def test_secrets_do_not_leak_into_repr_or_str() -> None:
     text = repr(settings) + str(settings) + settings.model_dump_json()
     assert "s3cret-pass" not in text
     assert "redis-pass" not in text
+
+
+def test_enrollment_key_is_optional_and_hidden(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("DATABASE_URL", DB_URL)
+    assert Settings(_env_file=None).agent_enrollment_key is None  # type: ignore[call-arg]
+    monkeypatch.setenv("AGENT_ENROLLMENT_KEY", "very-secret-key")
+    settings = Settings(_env_file=None)  # type: ignore[call-arg]
+    assert settings.agent_enrollment_key is not None
+    assert settings.agent_enrollment_key.get_secret_value() == "very-secret-key"
+    assert "very-secret-key" not in repr(settings)
+
+
+def test_an_empty_enrollment_key_is_rejected(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("DATABASE_URL", DB_URL)
+    monkeypatch.setenv("AGENT_ENROLLMENT_KEY", "")
+    with pytest.raises(ValidationError, match="AGENT_ENROLLMENT_KEY"):
+        Settings(_env_file=None)  # type: ignore[call-arg]
+
+
+def test_heartbeat_interval_defaults_to_five_seconds_and_must_be_positive(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("DATABASE_URL", DB_URL)
+    assert Settings(_env_file=None).heartbeat_interval_s == 5.0  # type: ignore[call-arg]
+    monkeypatch.setenv("HEARTBEAT_INTERVAL_S", "0")
+    with pytest.raises(ValidationError):
+        Settings(_env_file=None)  # type: ignore[call-arg]
