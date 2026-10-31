@@ -120,12 +120,13 @@ async def lease(
 ) -> RangeChunk | None:
     """Выдаёт агенту один блок в аренду или None, если выдавать нечего.
 
-    Берётся блок выполняющегося задания, доступного этому агенту: сначала с истёкшей арендой
-    (брошенный упавшим агентом, он всегда левее ещё не тронутых), затем свободный. Среди
-    кандидатов побеждает меньший номер задания и меньший `start`. Блок захватывается через
-    `FOR UPDATE SKIP LOCKED`: параллельный запрос не ждёт и не получает тот же блок, а берёт
-    следующий. Каждая выдача увеличивает `attempt`. Агент без права на блоки (disabled)
-    ничего не получает.
+    Берётся блок выполняющегося задания, доступного этому агенту. Если агент уже держит блок
+    (он перезапустился или повторил запрос), он получает его же и продолжает с сохранённого
+    `next_id`. Иначе сначала чужой блок с истёкшей арендой (брошенный упавшим агентом, он всегда
+    левее ещё не тронутых), затем свободный. Среди кандидатов побеждает меньший номер задания
+    и меньший `start`. Блок захватывается через `FOR UPDATE SKIP LOCKED`: параллельный запрос
+    не ждёт и не получает тот же блок, а берёт следующий. Новая выдача увеличивает `attempt`,
+    возврат своего блока нет. Агент без права на блоки (disabled) ничего не получает.
     """
     if lease_seconds <= 0:
         raise ValueError("lease_seconds must be positive")
@@ -136,11 +137,35 @@ async def lease(
         return None
 
     now = func.clock_timestamp()
-    candidates = (
-        and_(RangeChunk.status == ChunkStatus.LEASED, RangeChunk.lease_expires_at < now),
-        RangeChunk.status == ChunkStatus.PENDING,
+    new_expiry = now + timedelta(seconds=lease_seconds)
+    # (условие выбора, что записать). Сначала блок, который агент уже держит (перезапуск агента
+    # или повтор запроса): ему возвращается тот же блок с сохранённого next_id, без новой попытки.
+    # Дальше чужой блок с истёкшей арендой, затем свободный: оба это новая попытка.
+    stages = (
+        (
+            and_(RangeChunk.status == ChunkStatus.LEASED, RangeChunk.leased_by == worker_id),
+            {"lease_expires_at": func.greatest(RangeChunk.lease_expires_at, new_expiry)},
+        ),
+        (
+            and_(RangeChunk.status == ChunkStatus.LEASED, RangeChunk.lease_expires_at < now),
+            {
+                "status": ChunkStatus.LEASED,
+                "leased_by": worker_id,
+                "lease_expires_at": new_expiry,
+                "attempt": RangeChunk.attempt + 1,
+            },
+        ),
+        (
+            RangeChunk.status == ChunkStatus.PENDING,
+            {
+                "status": ChunkStatus.LEASED,
+                "leased_by": worker_id,
+                "lease_expires_at": new_expiry,
+                "attempt": RangeChunk.attempt + 1,
+            },
+        ),
     )
-    for condition in candidates:
+    for condition, values in stages:
         picked = (
             select(RangeChunk.id)
             .join(Job, Job.id == RangeChunk.job_id)
@@ -153,12 +178,7 @@ async def lease(
         stmt = (
             update(RangeChunk)
             .where(RangeChunk.id == picked)
-            .values(
-                status=ChunkStatus.LEASED,
-                leased_by=worker_id,
-                lease_expires_at=now + timedelta(seconds=lease_seconds),
-                attempt=RangeChunk.attempt + 1,
-            )
+            .values(**values)
             .returning(RangeChunk)
             .execution_options(populate_existing=True, synchronize_session=False)
         )

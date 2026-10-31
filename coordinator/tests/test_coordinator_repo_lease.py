@@ -91,7 +91,7 @@ async def test_lease_duration_must_be_positive(session: AsyncSession, seconds: i
         await chunks.lease(session, worker_id=1, lease_seconds=seconds)
 
 
-async def test_consecutive_leases_give_different_chunks_until_none_is_left(
+async def test_leases_go_in_order_as_the_worker_finishes_its_blocks(
     session: AsyncSession,
 ) -> None:
     job, worker = await make_job(session), await make_worker(session, "w")
@@ -101,8 +101,60 @@ async def test_consecutive_leases_give_different_chunks_until_none_is_left(
         chunk = await chunks.lease(session, worker_id=worker)
         assert chunk is not None
         starts.append(chunk.start)
+        await session.execute(
+            text("UPDATE range_chunks SET status = 'done' WHERE id = :i"), {"i": chunk.id}
+        )
     assert starts == [0, 1000, 2000]
     assert await chunks.lease(session, worker_id=worker) is None
+
+
+async def test_a_worker_that_asks_again_gets_the_block_it_already_holds(
+    session: AsyncSession,
+) -> None:
+    job, worker = await make_job(session), await make_worker(session, "w")
+    await add_chunks(session, job, 0, 1000)
+    first = await chunks.lease(session, worker_id=worker)
+    assert first is not None
+    await chunks.renew(session, chunk_id=first.id, worker_id=worker, next_id=300)
+    again = await chunks.lease(session, worker_id=worker)
+    assert again is not None and again.id == first.id
+    assert again.next_id == 300  # продолжает с сохранённого места
+    assert again.attempt == 1  # это не новая попытка
+
+
+async def test_a_restarted_worker_gets_back_its_expired_block_without_a_new_attempt(
+    session: AsyncSession,
+) -> None:
+    job, worker = await make_job(session), await make_worker(session, "w")
+    await add_chunks(session, job, 0, 1000)
+    first = await chunks.lease(session, worker_id=worker)
+    assert first is not None
+    await expire(session, first.id)
+    again = await chunks.lease(session, worker_id=worker)
+    assert again is not None and again.id == first.id and again.attempt == 1
+    assert again.lease_expires_at is not None
+    assert again.lease_expires_at > datetime.now(UTC)  # аренда продлена
+
+
+async def test_the_own_block_is_not_returned_when_its_job_is_no_longer_running(
+    session: AsyncSession,
+) -> None:
+    job, worker = await make_job(session), await make_worker(session, "w")
+    await add_chunks(session, job, 0)
+    assert await chunks.lease(session, worker_id=worker) is not None
+    await session.execute(text("UPDATE jobs SET status = 'stopping' WHERE id = :i"), {"i": job})
+    assert await chunks.lease(session, worker_id=worker) is None
+
+
+async def test_resuming_does_not_hand_the_block_to_anyone_else(session: AsyncSession) -> None:
+    job = await make_job(session)
+    first, second = await make_worker(session, "a"), await make_worker(session, "b")
+    await add_chunks(session, job, 0, 1000)
+    mine = await chunks.lease(session, worker_id=first)
+    assert mine is not None
+    await chunks.lease(session, worker_id=first)  # повтор
+    other = await chunks.lease(session, worker_id=second)
+    assert other is not None and other.id != mine.id
 
 
 @pytest.mark.parametrize(
