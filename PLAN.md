@@ -340,7 +340,7 @@ SIGTERM: перестать брать новое, отправить после
 - [x] **1.17** `domain/ids.py`: короткий адрес (slug, base58) и uuid по числовому id, обратимо
 - [x] **1.18** Страница как у Kinescope: `/{id}` отвечает 308 на `/{slug}`, на странице `<title>`, `twitter:*` и ссылка на `/{uuid}/master.m3u8` (у видео без файла ссылки нет). Старый JSON `video-data` и `/media/{id}/video.mp4` удаляются
 - [x] **1.19** HLS: `/{id|uuid}/master.m3u8` (варианты 360 и 720), `media.m3u8?quality=…` и сегменты. Сегменты лучшего варианта вместе дают прежний детерминированный файл, поэтому эталонный sha256 не меняется
-- [ ] **1.20** Статистика и `/_admin/expected` под новые пути (page, redirect, manifest, media_playlist, segment)
+- [x] **1.20** Статистика и `/_admin/expected` под новые пути (page, redirect, manifest, media_playlist, segment)
 - [ ] **1.21** README и тесты мока под новый контракт
 
 ## Этап 2. Координатор: подключение БД и модели
