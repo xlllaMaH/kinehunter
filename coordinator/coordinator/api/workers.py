@@ -8,6 +8,9 @@ from shared.protocol import (
     ChunkLease,
     Command,
     CompleteRequest,
+    DownloadClaimRequest,
+    DownloadClaimResponse,
+    DownloadDoneRequest,
     FailRequest,
     HeartbeatRequest,
     HeartbeatResponse,
@@ -24,8 +27,9 @@ from shared.statuses import WorkerStatus
 from coordinator.api.deps import CurrentWorker, SessionDep
 from coordinator.api.errors import ApiError
 from coordinator.config import Settings
-from coordinator.db.repo import chunks, events, items, workers
+from coordinator.db.repo import chunks, downloads, events, items, workers
 from coordinator.db.repo.chunks import CloseOutcome
+from coordinator.db.repo.downloads import ClaimOutcome, DoneOutcome
 from coordinator.domain.enums import EventLevel, OperationResult
 from coordinator.security import issue_token, secrets_match
 from coordinator.services import live
@@ -230,4 +234,60 @@ async def fail(
         message=body.reason,
         details={"outcome": closed.outcome.value, "attempt": closed.chunk.attempt},
     )
+    return OkResponse()
+
+
+@router.post("/{worker_id}/downloads/claim", response_model=DownloadClaimResponse)
+async def claim_download(
+    body: DownloadClaimRequest, session: SessionDep, worker: CurrentWorker
+) -> DownloadClaimResponse:
+    """Разрешение скачать файл элемента. `granted=false`, если файл уже качает другой агент
+    или уже скачан: агенту его качать не нужно. Элемент без файла это 409, неизвестный 404."""
+    result = await downloads.claim(session, item_id=body.item_id, worker_id=worker.id)
+    match result.outcome:
+        case ClaimOutcome.GRANTED:
+            return DownloadClaimResponse(granted=True, download_id=result.download_id)
+        case ClaimOutcome.BUSY | ClaimOutcome.ALREADY_COMPLETED:
+            return DownloadClaimResponse(granted=False)
+        case ClaimOutcome.UNKNOWN_ITEM:
+            raise ApiError(404, "unknown_item", "no such item")
+        case _:
+            raise ApiError(409, "not_downloadable", "the item has no file to download")
+
+
+@router.post("/{worker_id}/downloads/done", response_model=OkResponse)
+async def finish_download(
+    body: DownloadDoneRequest, session: SessionDep, worker: CurrentWorker
+) -> OkResponse:
+    """Записывает проверенный файл (путь, размер, sha256) и завершает загрузку агента."""
+    outcome = await downloads.done(
+        session,
+        download_id=body.download_id,
+        worker_id=worker.id,
+        path=body.path,
+        size=body.size,
+        sha256=body.sha256,
+    )
+    match outcome:
+        case DoneOutcome.COMPLETED:
+            context = await downloads.item_context(session, body.download_id)
+            await events.record(
+                session,
+                operation="download.done",
+                result=OperationResult.SUCCESS,
+                job_id=context[0] if context else None,
+                external_id=context[1] if context else None,
+                worker_id=worker.id,
+                details={"path": body.path, "size": body.size, "sha256": body.sha256},
+            )
+        case DoneOutcome.ALREADY_COMPLETED:
+            pass  # повтор запроса: тот же файл уже записан
+        case DoneOutcome.NOT_FOUND:
+            raise ApiError(404, "unknown_download", "no such download")
+        case DoneOutcome.NOT_OWNER:
+            raise ApiError(409, "download_not_owned", "the download belongs to another worker")
+        case DoneOutcome.NOT_ACTIVE:
+            raise ApiError(409, "download_not_active", "the download was already marked failed")
+        case DoneOutcome.CONFLICT:
+            raise ApiError(409, "download_conflict", "the download is complete with another file")
     return OkResponse()
