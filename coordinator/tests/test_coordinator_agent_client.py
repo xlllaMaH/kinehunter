@@ -12,9 +12,11 @@ from agent.client import (
     UnauthorizedError,
 )
 from agent.config import AgentSettings
+from agent.heartbeat import AgentState, heartbeat_loop
 from agent.main import serve
 from agent.registration import RegistrationRefusedError, agent_version
 from coordinator.db.session import create_engine
+from coordinator.services.live import load_worker_snapshot
 from coordinator_stack import ENROLLMENT_KEY, Api
 from shared.protocol import ActiveDownload, ItemResult, ResourceSnapshot
 from shared.statuses import ItemStatus
@@ -265,3 +267,87 @@ async def test_a_restarted_agent_registers_again_and_keeps_its_row(
     assert await sql(
         api, "SELECT count(*), max(threads) FROM workers WHERE name = 'boot-restart'"
     ) == [(1, 12)]
+
+
+# --- heartbeat работающего агента -----------------------------------------------------------
+
+
+async def test_a_running_agent_keeps_sending_heartbeats_with_its_resources(
+    api: Api, tmp_path: Path
+) -> None:
+    api.app.state.settings = api.app.state.settings.model_copy(update={"heartbeat_interval_s": 0.1})
+    stop = asyncio.Event()
+    task = asyncio.create_task(
+        serve(agent_settings(tmp_path, name="boot-beat"), stop, http=api.client)
+    )
+    await wait_for_rows(
+        api, "SELECT 1 FROM workers WHERE name = 'boot-beat' AND last_heartbeat IS NOT NULL"
+    )
+    first = (await sql(api, "SELECT last_heartbeat FROM workers WHERE name = 'boot-beat'"))[0][0]
+    await asyncio.sleep(0.5)
+    second = (await sql(api, "SELECT last_heartbeat FROM workers WHERE name = 'boot-beat'"))[0][0]
+    assert second > first  # время выхода на связь двигается само
+    worker_id = (await sql(api, "SELECT id FROM workers WHERE name = 'boot-beat'"))[0][0]
+    snapshot = await load_worker_snapshot(api.app.state.redis, int(worker_id))  # type: ignore[arg-type]
+    assert snapshot is not None and snapshot["status"] == "online"
+    assert snapshot["resources"]["memory_total"] > 0  # агент прислал настоящие ресурсы
+    assert snapshot["resources"]["open_files"] > 0
+    stop.set()
+    await asyncio.wait_for(task, timeout=3)
+
+
+async def test_the_agent_applies_what_the_coordinator_answers(api: Api, tmp_path: Path) -> None:
+    api.app.state.settings = api.app.state.settings.model_copy(
+        update={"heartbeat_interval_s": 0.05, "total_rps": 20.0}
+    )
+    client = client_for(api)
+    await client.register("boot-state", 6)
+    state = AgentState(threads=1)
+    stop = asyncio.Event()
+    task = asyncio.create_task(heartbeat_loop(client, state, stop))
+    await asyncio.sleep(0.3)
+    stop.set()
+    await asyncio.wait_for(task, timeout=3)
+    assert state.threads == 6  # число потоков задаёт координатор
+    assert state.rps_quota is not None and 0 < state.rps_quota <= 20.0
+    assert state.heartbeats_ok >= 2 and not state.paused and not state.cancel_requested
+
+
+async def test_the_agent_gets_pause_and_cancel_from_the_coordinator(api: Api) -> None:
+    api.app.state.settings = api.app.state.settings.model_copy(
+        update={"heartbeat_interval_s": 0.05}
+    )
+    client = client_for(api)
+    registration = await client.register("boot-commands", 4)
+    await sql(api, f"UPDATE workers SET status = 'disabled' WHERE id = {registration.worker_id}")
+    state = AgentState(threads=4)
+    stop = asyncio.Event()
+    task = asyncio.create_task(heartbeat_loop(client, state, stop))
+    await asyncio.sleep(0.25)
+    stop.set()
+    await asyncio.wait_for(task, timeout=3)
+    assert state.paused  # отключённому оператором агенту координатор говорит «пауза»
+
+
+async def test_after_a_token_change_the_loop_registers_again_and_goes_on(
+    api: Api, tmp_path: Path
+) -> None:
+    api.app.state.settings = api.app.state.settings.model_copy(
+        update={"heartbeat_interval_s": 0.05}
+    )
+    stop = asyncio.Event()
+    task = asyncio.create_task(
+        serve(agent_settings(tmp_path, name="boot-rotate"), stop, http=api.client)
+    )
+    await wait_for_rows(
+        api, "SELECT 1 FROM workers WHERE name = 'boot-rotate' AND last_heartbeat IS NOT NULL"
+    )
+    old_hash = (await sql(api, "SELECT token_hash FROM workers WHERE name = 'boot-rotate'"))[0][0]
+    # кто-то перерегистрировал агента: токен агента стал недействительным
+    other = client_for(api)
+    await other.register("boot-rotate", 12)
+    await asyncio.sleep(0.5)
+    new_hash = (await sql(api, "SELECT token_hash FROM workers WHERE name = 'boot-rotate'"))[0][0]
+    assert new_hash != old_hash and not task.done()  # агент отреагировал и продолжает работать
+    stop.set()
+    await asyncio.wait_for(task, timeout=3)

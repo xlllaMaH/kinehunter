@@ -169,14 +169,22 @@ def test_the_version_is_a_non_empty_string() -> None:
     assert agent_version().count(".") >= 1
 
 
-async def test_serve_registers_and_then_waits_for_the_stop(tmp_path: Path) -> None:
-    script = Scripted(ok())
-    http = httpx.AsyncClient(transport=httpx.MockTransport(script), base_url="http://coordinator")
+async def test_serve_registers_then_sends_heartbeats_until_the_stop(tmp_path: Path) -> None:
+    seen: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request.url.path)
+        if request.url.path == "/api/workers/register":
+            return httpx.Response(200, json=OK | {"heartbeat_interval_s": 0.05})
+        return httpx.Response(200, json={"rps_quota": 5, "threads": 8, "commands": []})
+
+    http = httpx.AsyncClient(transport=httpx.MockTransport(handler), base_url="http://coordinator")
     stop = asyncio.Event()
     task = asyncio.create_task(serve(settings_for(tmp_path), stop, http=http))
-    await asyncio.sleep(0.1)
+    await asyncio.sleep(0.3)
     assert not task.done()
-    assert len(script.requests) == 1 and script.requests[0].url.path == "/api/workers/register"
+    assert seen[0] == "/api/workers/register"
+    assert seen.count("/api/workers/7/heartbeat") >= 3  # регистрация и затем регулярные heartbeat
     stop.set()
     await asyncio.wait_for(task, timeout=2)
     assert not http.is_closed  # чужой клиент serve не закрывает

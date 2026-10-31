@@ -11,7 +11,9 @@ from pydantic import ValidationError
 
 from agent.client import CoordinatorClient
 from agent.config import AgentSettings, load_settings
+from agent.heartbeat import AgentState, heartbeat_loop
 from agent.registration import RegistrationRefusedError, register
+from agent.resources import ResourceCollector
 from agent.runtime import until_stopped
 
 logger = logging.getLogger("agent")
@@ -60,10 +62,27 @@ async def serve(
     )
     try:
         client = CoordinatorClient(http, enrollment_key=settings.enrollment_key.get_secret_value())
-        registered = await until_stopped(register(client, settings, stop), stop)
+        collector = ResourceCollector(settings.storage_path)
+        registered = await until_stopped(
+            register(client, settings, stop, resources=collector.snapshot_async), stop
+        )
         if registered is None:
             return  # остановили, пока координатор был недоступен
-        await stop.wait()
+        state = AgentState(threads=settings.threads)
+
+        async def reregister() -> object:
+            return await register(client, settings, stop, resources=collector.snapshot_async)
+
+        await until_stopped(
+            heartbeat_loop(
+                client,
+                state,
+                stop,
+                resources=collector.snapshot_async,
+                reregister=reregister,
+            ),
+            stop,
+        )
     finally:
         if owns_http:
             await http.aclose()
