@@ -1,0 +1,57 @@
+"""Настройки агента из переменных окружения. Секреты в коде и логах не хранятся."""
+
+from pathlib import Path
+from typing import Self
+from urllib.parse import urlsplit
+
+from pydantic import Field, SecretStr, field_validator, model_validator
+from pydantic_settings import BaseSettings, SettingsConfigDict
+from shared.config import TargetNotAllowedError, check_target_url
+
+
+class AgentSettings(BaseSettings):
+    model_config = SettingsConfigDict(env_file=None, extra="ignore", populate_by_name=True)
+
+    worker_name: str = Field(min_length=1, max_length=100)
+    coordinator_url: str
+    threads: int = Field(gt=0, le=1024)
+    storage_path: Path
+    enrollment_key: SecretStr = Field(validation_alias="AGENT_ENROLLMENT_KEY")
+    target_base_url: str = "http://mock:8001"
+    log_level: str = "INFO"
+
+    @field_validator("worker_name")
+    @classmethod
+    def _strip_name(cls, value: str) -> str:
+        name = value.strip()
+        if not name:
+            raise ValueError("WORKER_NAME must not be blank")
+        return name
+
+    @field_validator("coordinator_url", "target_base_url")
+    @classmethod
+    def _http_url(cls, value: str) -> str:
+        parts = urlsplit(value)
+        if parts.scheme not in {"http", "https"} or not parts.hostname:
+            raise ValueError("must be an http(s) URL with a host")
+        return value.rstrip("/")
+
+    @field_validator("log_level")
+    @classmethod
+    def _log_level(cls, value: str) -> str:
+        level = value.upper()
+        if level not in {"DEBUG", "INFO", "WARNING", "ERROR"}:
+            raise ValueError("LOG_LEVEL must be DEBUG, INFO, WARNING or ERROR")
+        return level
+
+    @model_validator(mode="after")
+    def _target_is_allowed(self) -> Self:
+        try:
+            check_target_url(self.target_base_url)
+        except TargetNotAllowedError as exc:
+            raise ValueError(f"TARGET_BASE_URL: {exc}") from exc
+        return self
+
+
+def load_settings() -> AgentSettings:
+    return AgentSettings()  # type: ignore[call-arg]  # поля приходят из env

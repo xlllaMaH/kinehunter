@@ -1,0 +1,154 @@
+import asyncio
+import time
+from pathlib import Path
+
+import agent.resources as resources
+import psutil
+import pytest
+from agent.resources import ResourceCollector, read_cgroup_memory
+from shared.protocol import ResourceSnapshot
+
+
+def test_a_real_snapshot_is_complete_and_sane(tmp_path: Path) -> None:
+    collector = ResourceCollector(tmp_path)
+    time.sleep(0.05)
+    snap = collector.snapshot()
+    assert isinstance(snap, ResourceSnapshot)
+    assert snap.cpu_percent is not None and snap.cpu_percent >= 0
+    assert snap.load_avg is not None and len(snap.load_avg) == 3
+    assert snap.memory_total and snap.memory_used is not None
+    assert 0 <= snap.memory_used <= snap.memory_total
+    assert snap.disk_total and snap.disk_used is not None
+    assert 0 <= snap.disk_used <= snap.disk_total
+    assert snap.swap_total is not None and snap.swap_used is not None
+    assert snap.net_bytes_sent is not None and snap.net_bytes_recv is not None
+    assert snap.open_files is not None and snap.open_files > 0
+    assert snap.uptime_seconds is not None and snap.uptime_seconds >= 0
+
+
+def test_the_snapshot_fits_the_protocol_and_survives_json(tmp_path: Path) -> None:
+    snap = ResourceCollector(tmp_path).snapshot()
+    again = ResourceSnapshot.model_validate_json(snap.model_dump_json())
+    assert again == snap
+
+
+def test_uptime_is_the_agent_process_age_and_grows(tmp_path: Path) -> None:
+    collector = ResourceCollector(tmp_path)
+    first = collector.snapshot().uptime_seconds
+    time.sleep(0.1)
+    second = collector.snapshot().uptime_seconds
+    assert first is not None and second is not None and second > first
+
+
+def test_the_cpu_baseline_is_set_when_the_collector_is_created(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls: list[object] = []
+    monkeypatch.setattr(psutil, "cpu_percent", lambda interval=None: calls.append(interval) or 0.0)
+    ResourceCollector(tmp_path)
+    assert calls == [None]
+
+
+def test_the_disk_of_a_storage_that_does_not_exist_yet_is_still_measured(tmp_path: Path) -> None:
+    snap = ResourceCollector(tmp_path / "not" / "created" / "yet").snapshot()
+    assert snap.disk_total and snap.disk_used is not None
+
+
+async def test_the_async_snapshot_matches_the_sync_shape(tmp_path: Path) -> None:
+    collector = ResourceCollector(tmp_path)
+    snap = await asyncio.wait_for(collector.snapshot_async(), timeout=5)
+    assert snap.memory_total and snap.uptime_seconds is not None
+
+
+@pytest.mark.parametrize(
+    ("function", "fields"),
+    [
+        ("virtual_memory", ["memory_used", "memory_total"]),
+        ("swap_memory", ["swap_used", "swap_total"]),
+        ("disk_usage", ["disk_used", "disk_total"]),
+        ("net_io_counters", ["net_bytes_sent", "net_bytes_recv"]),
+        ("disk_io_counters", ["disk_read_bytes", "disk_write_bytes"]),
+        ("getloadavg", ["load_avg"]),
+        ("cpu_percent", ["cpu_percent"]),
+    ],
+)
+def test_a_failing_metric_becomes_none_and_the_rest_survive(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, function: str, fields: list[str]
+) -> None:
+    collector = ResourceCollector(tmp_path)
+
+    def broken(*args: object, **kwargs: object) -> None:
+        raise PermissionError("no access")
+
+    monkeypatch.setattr(psutil, function, broken)
+    snap = collector.snapshot()
+    for field in fields:
+        assert getattr(snap, field) is None, field
+    assert snap.uptime_seconds is not None
+    assert snap.open_files is not None
+
+
+def test_a_metric_that_returns_nothing_becomes_none(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    collector = ResourceCollector(tmp_path)
+    monkeypatch.setattr(psutil, "disk_io_counters", lambda: None)
+    monkeypatch.setattr(psutil, "net_io_counters", lambda: None)
+    snap = collector.snapshot()
+    assert snap.disk_read_bytes is None and snap.net_bytes_sent is None
+
+
+def test_open_files_fall_back_when_the_platform_has_no_counter(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    collector = ResourceCollector(tmp_path)
+
+    class NoCounters:
+        pass
+
+    monkeypatch.setattr(resources.psutil, "Process", lambda: NoCounters())
+    assert collector.snapshot().open_files is None
+
+
+def write(path: Path, text: str) -> Path:
+    path.write_text(text, encoding="ascii")
+    return path
+
+
+def test_the_cgroup_limit_and_usage_are_read(tmp_path: Path) -> None:
+    limit = write(tmp_path / "memory.max", "536870912\n")
+    used = write(tmp_path / "memory.current", "104857600\n")
+    assert read_cgroup_memory(limit, used) == (104_857_600, 536_870_912)
+
+
+@pytest.mark.parametrize("limit", ["max", "max\n", "", "garbage", "0", "-5"])
+def test_no_usable_cgroup_limit_gives_none(tmp_path: Path, limit: str) -> None:
+    max_file = write(tmp_path / "memory.max", limit)
+    current = write(tmp_path / "memory.current", "1000")
+    assert read_cgroup_memory(max_file, current) is None
+
+
+def test_a_missing_or_broken_cgroup_gives_none(tmp_path: Path) -> None:
+    assert read_cgroup_memory(tmp_path / "nope", tmp_path / "nope2") is None
+    limit = write(tmp_path / "memory.max", "1000")
+    assert read_cgroup_memory(limit, tmp_path / "missing") is None
+    assert read_cgroup_memory(limit, write(tmp_path / "bad", "x")) is None
+    assert read_cgroup_memory(limit, write(tmp_path / "neg", "-1")) is None
+
+
+def test_the_container_limit_replaces_the_host_memory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    collector = ResourceCollector(tmp_path)
+    monkeypatch.setattr(resources, "read_cgroup_memory", lambda: (100, 256 * 1024 * 1024))
+    snap = collector.snapshot()
+    assert (snap.memory_used, snap.memory_total) == (100, 256 * 1024 * 1024)
+
+
+def test_without_a_container_limit_the_host_memory_is_used(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    collector = ResourceCollector(tmp_path)
+    monkeypatch.setattr(resources, "read_cgroup_memory", lambda: None)
+    snap = collector.snapshot()
+    assert snap.memory_total == psutil.virtual_memory().total

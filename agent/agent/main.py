@@ -1,0 +1,116 @@
+"""Точка входа агента: настройки, логи, регистрация, корректная остановка по SIGINT и SIGTERM."""
+
+import asyncio
+import logging
+import signal
+import sys
+from contextlib import suppress
+
+import httpx
+from pydantic import ValidationError
+
+from agent.client import CoordinatorClient
+from agent.config import AgentSettings, load_settings
+from agent.heartbeat import AgentState, heartbeat_loop
+from agent.registration import RegistrationRefusedError, register
+from agent.resources import ResourceCollector
+from agent.runtime import until_stopped
+
+logger = logging.getLogger("agent")
+
+HTTP_TIMEOUT_S = 10.0
+
+
+def configure_logging(level: str) -> None:
+    logging.basicConfig(
+        level=level,
+        format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+        stream=sys.stderr,
+        force=True,
+    )
+    logging.getLogger("httpx").setLevel(logging.WARNING)
+
+
+def install_stop_handlers(stop: asyncio.Event) -> None:
+    """SIGINT и SIGTERM переводят агента в остановку: он дорабатывает текущее и выходит."""
+    loop = asyncio.get_running_loop()
+    for sig in (signal.SIGINT, signal.SIGTERM):
+        with suppress(NotImplementedError):
+            loop.add_signal_handler(sig, stop.set)
+
+
+async def serve(
+    settings: AgentSettings, stop: asyncio.Event, *, http: httpx.AsyncClient | None = None
+) -> None:
+    """Работа агента до сигнала остановки. Циклы heartbeat и блоков добавятся здесь.
+
+    `http` позволяет подставить клиент (в тестах без сети); по умолчанию создаётся свой.
+    """
+    logger.info(
+        "agent %s started: coordinator=%s target=%s threads=%d",
+        settings.worker_name,
+        settings.coordinator_url,
+        settings.target_base_url,
+        settings.threads,
+    )
+    settings.storage_path.mkdir(parents=True, exist_ok=True)
+    owns_http = http is None
+    http = http or httpx.AsyncClient(
+        base_url=settings.coordinator_url, timeout=httpx.Timeout(HTTP_TIMEOUT_S)
+    )
+    try:
+        client = CoordinatorClient(http, enrollment_key=settings.enrollment_key.get_secret_value())
+        collector = ResourceCollector(settings.storage_path)
+        registered = await until_stopped(
+            register(client, settings, stop, resources=collector.snapshot_async), stop
+        )
+        if registered is None:
+            return
+        state = AgentState(threads=settings.threads)
+
+        async def reregister() -> object:
+            return await register(client, settings, stop, resources=collector.snapshot_async)
+
+        await until_stopped(
+            heartbeat_loop(
+                client,
+                state,
+                stop,
+                resources=collector.snapshot_async,
+                reregister=reregister,
+            ),
+            stop,
+        )
+    finally:
+        if owns_http:
+            await http.aclose()
+        logger.info("agent %s stopped", settings.worker_name)
+
+
+async def run(settings: AgentSettings) -> None:
+    stop = asyncio.Event()
+    install_stop_handlers(stop)
+    await serve(settings, stop)
+
+
+def main() -> int:
+    try:
+        settings = load_settings()
+    except ValidationError as exc:
+        problems = "; ".join(
+            f"{'.'.join(str(p) for p in err['loc'])}: {err['msg']}" for err in exc.errors()
+        )
+        print(f"agent: invalid configuration: {problems}", file=sys.stderr)  # noqa: T201
+        return 2
+    configure_logging(settings.log_level)
+    try:
+        with suppress(KeyboardInterrupt):
+            asyncio.run(run(settings))
+    except RegistrationRefusedError as exc:
+        logger.error("%s", exc)
+        return 3
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
