@@ -11,6 +11,8 @@ from shared.protocol import (
     HeartbeatResponse,
     LeaseRequest,
     LeaseResponse,
+    ProgressRequest,
+    ProgressResponse,
     RegisterRequest,
     RegisterResponse,
 )
@@ -19,7 +21,7 @@ from shared.statuses import WorkerStatus
 from coordinator.api.deps import CurrentWorker, SessionDep
 from coordinator.api.errors import ApiError
 from coordinator.config import Settings
-from coordinator.db.repo import chunks, workers
+from coordinator.db.repo import chunks, items, workers
 from coordinator.security import issue_token, secrets_match
 from coordinator.services import live
 
@@ -125,3 +127,40 @@ async def lease(
             lease_until=chunk.lease_expires_at,
         )
     )
+
+
+@router.post("/{worker_id}/progress", response_model=ProgressResponse)
+async def progress(
+    body: ProgressRequest, request: Request, session: SessionDep, worker: CurrentWorker
+) -> ProgressResponse:
+    """Принимает пачку результатов проверки и позицию `next_id` по блоку агента.
+
+    Блок должен по-прежнему принадлежать агенту, иначе 409: его отдали другому или он уже
+    закрыт, и результаты этого агента не записываются. Аренда продлевается вместе с прогрессом.
+    Результаты за пределами блока и `next_id` вне блока отклоняются целиком (422), ничего не
+    сохраняется. Повтор той же пачки безвреден: `next_id` не двигается назад, а статусы не
+    откатываются.
+    """
+    settings: Settings = request.app.state.settings
+    try:
+        chunk = await chunks.renew(
+            session,
+            chunk_id=body.chunk_id,
+            worker_id=worker.id,
+            next_id=body.next_id,
+            lease_seconds=settings.lease_seconds,
+        )
+    except chunks.NextIdOutOfRangeError as exc:
+        raise ApiError(422, "next_id_out_of_range", str(exc)) from exc
+    if chunk is None:
+        raise ApiError(409, "chunk_not_owned", "the chunk is no longer leased to this worker")
+
+    outside = [r.external_id for r in body.results if not chunk.start <= r.external_id <= chunk.end]
+    if outside:
+        raise ApiError(
+            422,
+            "result_outside_chunk",
+            f"result id {outside[0]} is outside of the chunk [{chunk.start},{chunk.end}]",
+        )
+    await items.upsert_many(session, chunk.job_id, body.results)
+    return ProgressResponse(lease_until=chunk.lease_expires_at)
