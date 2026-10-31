@@ -3,8 +3,9 @@
 from functools import lru_cache
 from typing import Self
 
-from pydantic import SecretStr, model_validator
+from pydantic import Field, SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+from shared.config import HARD_MAX_RPS
 
 
 class Settings(BaseSettings):
@@ -13,6 +14,23 @@ class Settings(BaseSettings):
     # Содержат пароли, поэтому SecretStr: в repr и логах они не светятся.
     database_url: SecretStr
     redis_url: SecretStr = SecretStr("redis://localhost:6379/0")
+    # Общий секрет регистрации агентов. Без него register отвечает 503: открытая регистрация
+    # позволила бы любому занять имя worker-01 и получить его токен.
+    agent_enrollment_key: SecretStr | None = None
+    # Как часто агент шлёт heartbeat; координатор сообщает это число при регистрации.
+    heartbeat_interval_s: float = Field(default=5.0, gt=0)
+    # Аренда блока: три пропущенных heartbeat и запас (см. DEFAULT_LEASE_SECONDS в repo/chunks.py)
+    lease_seconds: int = Field(default=30, gt=0)
+    # Сколько раз блок можно выдать, прежде чем после fail он станет failed, а не вернётся в очередь
+    chunk_max_attempts: int = Field(default=3, ge=1)
+    # Сколько хранить ответ на запрос агента с idempotency_key (повтор вернёт тот же ответ)
+    idempotency_ttl_s: int = Field(default=600, gt=0)
+    # Сколько агенту ждать, если свободных блоков нет (ответ lease: «подожди N секунд»)
+    lease_idle_wait_s: float = Field(default=5.0, gt=0)
+    # Общий RPS на цель делится поровну между агентами онлайн; потолок HARD_MAX_RPS зашит в shared
+    total_rps: float = Field(default=30.0, gt=0, le=HARD_MAX_RPS)
+    # Снимок агента в Redis живёт три heartbeat: пропал агент, пропал и снимок
+    worker_state_ttl_s: int = Field(default=15, gt=0)
 
     @model_validator(mode="after")
     def _check_urls(self) -> Self:
@@ -20,6 +38,13 @@ class Settings(BaseSettings):
             raise ValueError("DATABASE_URL must start with postgresql+asyncpg://")
         if not self.redis_url.get_secret_value().startswith(("redis://", "rediss://")):
             raise ValueError("REDIS_URL must start with redis:// or rediss://")
+        if (
+            self.agent_enrollment_key is not None
+            and not self.agent_enrollment_key.get_secret_value()
+        ):
+            raise ValueError(
+                "AGENT_ENROLLMENT_KEY must not be empty (unset it to disable register)"
+            )
         return self
 
 

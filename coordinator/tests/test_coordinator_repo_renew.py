@@ -170,7 +170,17 @@ async def test_heartbeat_extends_every_leased_chunk_of_the_worker(session: Async
     job = await make_job(session)
     mine, other = await make_worker(session, "mine"), await make_worker(session, "other")
     first = await leased_chunk(session, mine, job, start=0)
-    second = await leased_chunk(session, mine, job, start=1000)
+    await chunks.create_many(session, job, [ChunkSpec(1000, 1999)])
+    second = int(
+        await session.scalar(
+            text(
+                "UPDATE range_chunks SET status = 'leased', leased_by = :w, "
+                "lease_expires_at = clock_timestamp() + interval '3 seconds' "
+                "WHERE job_id = :j AND start = 1000 RETURNING id"
+            ),
+            {"w": mine, "j": job},
+        )  # type: ignore[arg-type]
+    )  # второй блок того же агента: lease теперь возвращает ему только один
     foreign = await leased_chunk(session, other, job, start=2000)
     for chunk_id in (first, second, foreign):
         await set_expiry(session, chunk_id, 3)

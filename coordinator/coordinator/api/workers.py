@@ -1,0 +1,296 @@
+"""API агента: регистрация и (дальше) heartbeat, lease, progress и остальное."""
+
+from typing import Annotated
+
+from fastapi import APIRouter, Header, Request
+from shared.config import clamp_rps
+from shared.protocol import (
+    ChunkLease,
+    Command,
+    CompleteRequest,
+    DownloadClaimRequest,
+    DownloadClaimResponse,
+    DownloadDoneRequest,
+    FailRequest,
+    HeartbeatRequest,
+    HeartbeatResponse,
+    LeaseRequest,
+    LeaseResponse,
+    OkResponse,
+    ProgressRequest,
+    ProgressResponse,
+    RegisterRequest,
+    RegisterResponse,
+)
+from shared.statuses import WorkerStatus
+
+from coordinator.api.deps import CurrentWorker, SessionDep
+from coordinator.api.errors import ApiError
+from coordinator.api.idempotency import IdempotentRoute
+from coordinator.config import Settings
+from coordinator.db.repo import chunks, downloads, events, items, workers
+from coordinator.db.repo.chunks import CloseOutcome
+from coordinator.db.repo.downloads import ClaimOutcome, DoneOutcome
+from coordinator.domain.enums import EventLevel, OperationResult
+from coordinator.security import issue_token, secrets_match
+from coordinator.services import live
+
+router = APIRouter(prefix="/api/workers", tags=["workers"])
+# Все POST агента после регистрации: повтор с тем же idempotency_key даёт тот же ответ
+agent_router = APIRouter(prefix="/api/workers", tags=["workers"], route_class=IdempotentRoute)
+
+
+def _check_enrollment_key(settings: Settings, supplied: str | None) -> None:
+    expected = settings.agent_enrollment_key
+    if expected is None:
+        raise ApiError(503, "enrollment_disabled", "agent registration is not configured")
+    if supplied is None or not secrets_match(supplied, expected.get_secret_value()):
+        raise ApiError(401, "bad_enrollment_key", "invalid enrollment key")
+
+
+@router.post("/register", response_model=RegisterResponse)
+async def register(
+    body: RegisterRequest,
+    request: Request,
+    session: SessionDep,
+    enrollment_key: Annotated[str | None, Header(alias="X-Enrollment-Key")] = None,
+) -> RegisterResponse:
+    """Находит или создаёт агента по имени и выдаёт новый токен.
+
+    Повторная регистрация того же агента выдаёт новый токен, а старый перестаёт работать.
+    """
+    settings: Settings = request.app.state.settings
+    _check_enrollment_key(settings, enrollment_key)
+    registration = await workers.register(
+        session, name=body.name, threads=body.threads, version=body.version
+    )
+    worker_id = registration.worker.id
+    token, token_hash = issue_token(worker_id)
+    await workers.set_token_hash(session, worker_id, token_hash)
+    return RegisterResponse(
+        worker_id=worker_id, token=token, heartbeat_interval_s=settings.heartbeat_interval_s
+    )
+
+
+@agent_router.post("/{worker_id}/heartbeat", response_model=HeartbeatResponse)
+async def heartbeat(
+    body: HeartbeatRequest, request: Request, session: SessionDep, worker: CurrentWorker
+) -> HeartbeatResponse:
+    """Отмечает, что агент жив, продлевает его аренды и сообщает ему лимиты и команды.
+
+    Что делает координатор: `last_heartbeat` и статус в Postgres, снимок в Redis с TTL (потеря
+    Redis heartbeat не ломает), продление аренд всех блоков агента. В ответ: число потоков, свой
+    кусок общего лимита запросов и команды. CANCEL приходит, если агент держит блок задания,
+    которое останавливают; PAUSE, если оператор отключил самого агента. Мягкая пауза задания
+    команды не требует: новых блоков агент просто не получает (lease отвечает «подожди»).
+    """
+    settings: Settings = request.app.state.settings
+    status = await workers.touch_heartbeat(session, worker.id)
+    extended = await chunks.extend_all(
+        session, worker_id=worker.id, lease_seconds=settings.lease_seconds
+    )
+
+    commands: list[Command] = []
+    if status is WorkerStatus.DISABLED:
+        commands.append(Command.PAUSE)
+    if await chunks.has_blocks_to_cancel(session, worker.id):
+        commands.append(Command.CANCEL)
+
+    await live.save_worker_snapshot(
+        request.app.state.redis,
+        worker.id,
+        {
+            "name": worker.name,
+            "status": status.value if status else None,
+            "resources": body.resources.model_dump(mode="json") if body.resources else None,
+            "downloads": [d.model_dump(mode="json") for d in body.downloads],
+            "leased_chunks": extended,
+        },
+        ttl_s=settings.worker_state_ttl_s,
+    )
+
+    online = max(1, await workers.count_online(session))
+    return HeartbeatResponse(
+        rps_quota=clamp_rps(settings.total_rps / online),
+        threads=worker.threads,
+        commands=commands,
+    )
+
+
+@agent_router.post("/{worker_id}/lease", response_model=LeaseResponse)
+async def lease(
+    body: LeaseRequest, request: Request, session: SessionDep, worker: CurrentWorker
+) -> LeaseResponse:
+    """Выдаёт агенту блок в аренду или просит подождать, если выдавать нечего.
+
+    Агент, который уже держит блок (перезапустился или повторил запрос), получает тот же блок.
+    Отключённый агент, пауза и остановка задания, пустая очередь: всё это «подожди N секунд».
+    """
+    settings: Settings = request.app.state.settings
+    chunk = await chunks.lease(session, worker_id=worker.id, lease_seconds=settings.lease_seconds)
+    if chunk is None or chunk.lease_expires_at is None:
+        return LeaseResponse(wait_s=settings.lease_idle_wait_s)
+    return LeaseResponse(
+        chunk=ChunkLease(
+            chunk_id=chunk.id,
+            start=chunk.start,
+            end=chunk.end,
+            next_id=chunk.next_id,
+            lease_until=chunk.lease_expires_at,
+        )
+    )
+
+
+@agent_router.post("/{worker_id}/progress", response_model=ProgressResponse)
+async def progress(
+    body: ProgressRequest, request: Request, session: SessionDep, worker: CurrentWorker
+) -> ProgressResponse:
+    """Принимает пачку результатов проверки и позицию `next_id` по блоку агента.
+
+    Блок должен по-прежнему принадлежать агенту, иначе 409: его отдали другому или он уже
+    закрыт, и результаты этого агента не записываются. Аренда продлевается вместе с прогрессом.
+    Результаты за пределами блока и `next_id` вне блока отклоняются целиком (422), ничего не
+    сохраняется. Повтор той же пачки безвреден: `next_id` не двигается назад, а статусы не
+    откатываются.
+    """
+    settings: Settings = request.app.state.settings
+    try:
+        chunk = await chunks.renew(
+            session,
+            chunk_id=body.chunk_id,
+            worker_id=worker.id,
+            next_id=body.next_id,
+            lease_seconds=settings.lease_seconds,
+        )
+    except chunks.NextIdOutOfRangeError as exc:
+        raise ApiError(422, "next_id_out_of_range", str(exc)) from exc
+    if chunk is None:
+        raise ApiError(409, "chunk_not_owned", "the chunk is no longer leased to this worker")
+
+    outside = [r.external_id for r in body.results if not chunk.start <= r.external_id <= chunk.end]
+    if outside:
+        raise ApiError(
+            422,
+            "result_outside_chunk",
+            f"result id {outside[0]} is outside of the chunk [{chunk.start},{chunk.end}]",
+        )
+    await items.upsert_many(session, chunk.job_id, body.results)
+    return ProgressResponse(lease_until=chunk.lease_expires_at)
+
+
+@agent_router.post("/{worker_id}/complete", response_model=OkResponse)
+async def complete(body: CompleteRequest, session: SessionDep, worker: CurrentWorker) -> OkResponse:
+    """Закрывает блок как выполненный: только владельцу и только если пройден весь блок."""
+    closed = await chunks.complete(session, chunk_id=body.chunk_id, worker_id=worker.id)
+    match closed.outcome:
+        case CloseOutcome.DONE:
+            assert closed.chunk is not None
+            await events.record(
+                session,
+                operation="chunk.complete",
+                result=OperationResult.SUCCESS,
+                job_id=closed.chunk.job_id,
+                worker_id=worker.id,
+                chunk_id=closed.chunk.id,
+                details={"start": closed.chunk.start, "end": closed.chunk.end},
+            )
+        case CloseOutcome.ALREADY_DONE:
+            pass  # повтор запроса: уже закрыт этим агентом
+        case CloseOutcome.INCOMPLETE:
+            assert closed.chunk is not None
+            raise ApiError(
+                409,
+                "chunk_incomplete",
+                f"next_id is {closed.chunk.next_id}, the chunk ends at {closed.chunk.end}: "
+                "send the missing progress before complete",
+            )
+        case _:
+            raise ApiError(409, "chunk_not_owned", "the chunk is no longer leased to this worker")
+    return OkResponse()
+
+
+@agent_router.post("/{worker_id}/fail", response_model=OkResponse)
+async def fail(
+    body: FailRequest, request: Request, session: SessionDep, worker: CurrentWorker
+) -> OkResponse:
+    """Агент не смог обработать блок: блок вернётся в очередь или станет failed, если попытки
+    кончились. Причина попадает в журнал событий."""
+    settings: Settings = request.app.state.settings
+    closed = await chunks.fail(
+        session,
+        chunk_id=body.chunk_id,
+        worker_id=worker.id,
+        max_attempts=settings.chunk_max_attempts,
+    )
+    if closed.outcome is CloseOutcome.NOT_OWNER or closed.chunk is None:
+        raise ApiError(409, "chunk_not_owned", "the chunk is no longer leased to this worker")
+    exhausted = closed.outcome is CloseOutcome.FAILED
+    await events.record(
+        session,
+        operation="chunk.fail",
+        result=OperationResult.FAILURE,
+        level=EventLevel.ERROR if exhausted else EventLevel.WARNING,
+        job_id=closed.chunk.job_id,
+        worker_id=worker.id,
+        chunk_id=closed.chunk.id,
+        error_code="chunk_failed",
+        message=body.reason,
+        details={"outcome": closed.outcome.value, "attempt": closed.chunk.attempt},
+    )
+    return OkResponse()
+
+
+@agent_router.post("/{worker_id}/downloads/claim", response_model=DownloadClaimResponse)
+async def claim_download(
+    body: DownloadClaimRequest, session: SessionDep, worker: CurrentWorker
+) -> DownloadClaimResponse:
+    """Разрешение скачать файл элемента. `granted=false`, если файл уже качает другой агент
+    или уже скачан: агенту его качать не нужно. Элемент без файла это 409, неизвестный 404."""
+    result = await downloads.claim(session, item_id=body.item_id, worker_id=worker.id)
+    match result.outcome:
+        case ClaimOutcome.GRANTED:
+            return DownloadClaimResponse(granted=True, download_id=result.download_id)
+        case ClaimOutcome.BUSY | ClaimOutcome.ALREADY_COMPLETED:
+            return DownloadClaimResponse(granted=False)
+        case ClaimOutcome.UNKNOWN_ITEM:
+            raise ApiError(404, "unknown_item", "no such item")
+        case _:
+            raise ApiError(409, "not_downloadable", "the item has no file to download")
+
+
+@agent_router.post("/{worker_id}/downloads/done", response_model=OkResponse)
+async def finish_download(
+    body: DownloadDoneRequest, session: SessionDep, worker: CurrentWorker
+) -> OkResponse:
+    """Записывает проверенный файл (путь, размер, sha256) и завершает загрузку агента."""
+    outcome = await downloads.done(
+        session,
+        download_id=body.download_id,
+        worker_id=worker.id,
+        path=body.path,
+        size=body.size,
+        sha256=body.sha256,
+    )
+    match outcome:
+        case DoneOutcome.COMPLETED:
+            context = await downloads.item_context(session, body.download_id)
+            await events.record(
+                session,
+                operation="download.done",
+                result=OperationResult.SUCCESS,
+                job_id=context[0] if context else None,
+                external_id=context[1] if context else None,
+                worker_id=worker.id,
+                details={"path": body.path, "size": body.size, "sha256": body.sha256},
+            )
+        case DoneOutcome.ALREADY_COMPLETED:
+            pass  # повтор запроса: тот же файл уже записан
+        case DoneOutcome.NOT_FOUND:
+            raise ApiError(404, "unknown_download", "no such download")
+        case DoneOutcome.NOT_OWNER:
+            raise ApiError(409, "download_not_owned", "the download belongs to another worker")
+        case DoneOutcome.NOT_ACTIVE:
+            raise ApiError(409, "download_not_active", "the download was already marked failed")
+        case DoneOutcome.CONFLICT:
+            raise ApiError(409, "download_conflict", "the download is complete with another file")
+    return OkResponse()

@@ -52,3 +52,90 @@ def test_secrets_do_not_leak_into_repr_or_str() -> None:
     text = repr(settings) + str(settings) + settings.model_dump_json()
     assert "s3cret-pass" not in text
     assert "redis-pass" not in text
+
+
+def test_enrollment_key_is_optional_and_hidden(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("DATABASE_URL", DB_URL)
+    assert Settings(_env_file=None).agent_enrollment_key is None  # type: ignore[call-arg]
+    monkeypatch.setenv("AGENT_ENROLLMENT_KEY", "very-secret-key")
+    settings = Settings(_env_file=None)  # type: ignore[call-arg]
+    assert settings.agent_enrollment_key is not None
+    assert settings.agent_enrollment_key.get_secret_value() == "very-secret-key"
+    assert "very-secret-key" not in repr(settings)
+
+
+def test_an_empty_enrollment_key_is_rejected(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("DATABASE_URL", DB_URL)
+    monkeypatch.setenv("AGENT_ENROLLMENT_KEY", "")
+    with pytest.raises(ValidationError, match="AGENT_ENROLLMENT_KEY"):
+        Settings(_env_file=None)  # type: ignore[call-arg]
+
+
+def test_heartbeat_interval_defaults_to_five_seconds_and_must_be_positive(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("DATABASE_URL", DB_URL)
+    assert Settings(_env_file=None).heartbeat_interval_s == 5.0  # type: ignore[call-arg]
+    monkeypatch.setenv("HEARTBEAT_INTERVAL_S", "0")
+    with pytest.raises(ValidationError):
+        Settings(_env_file=None)  # type: ignore[call-arg]
+
+
+def test_lease_rps_and_snapshot_settings_have_safe_defaults(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("DATABASE_URL", DB_URL)
+    settings = Settings(_env_file=None)  # type: ignore[call-arg]
+    assert (settings.lease_seconds, settings.total_rps, settings.worker_state_ttl_s) == (
+        30,
+        30.0,
+        15,
+    )
+
+
+@pytest.mark.parametrize(
+    ("name", "value"),
+    [
+        ("LEASE_SECONDS", "0"),
+        ("TOTAL_RPS", "0"),
+        ("TOTAL_RPS", "100.5"),
+        ("WORKER_STATE_TTL_S", "-1"),
+    ],
+)
+def test_lease_rps_and_snapshot_settings_are_validated(
+    monkeypatch: pytest.MonkeyPatch, name: str, value: str
+) -> None:
+    monkeypatch.setenv("DATABASE_URL", DB_URL)
+    monkeypatch.setenv(name, value)
+    with pytest.raises(ValidationError):
+        Settings(_env_file=None)  # type: ignore[call-arg]
+
+
+def test_the_idle_wait_defaults_to_five_seconds_and_must_be_positive(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("DATABASE_URL", DB_URL)
+    assert Settings(_env_file=None).lease_idle_wait_s == 5.0  # type: ignore[call-arg]
+    monkeypatch.setenv("LEASE_IDLE_WAIT_S", "0")
+    with pytest.raises(ValidationError):
+        Settings(_env_file=None)  # type: ignore[call-arg]
+
+
+def test_chunk_max_attempts_defaults_to_three_and_must_be_at_least_one(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("DATABASE_URL", DB_URL)
+    assert Settings(_env_file=None).chunk_max_attempts == 3  # type: ignore[call-arg]
+    monkeypatch.setenv("CHUNK_MAX_ATTEMPTS", "0")
+    with pytest.raises(ValidationError):
+        Settings(_env_file=None)  # type: ignore[call-arg]
+
+
+def test_idempotency_ttl_defaults_to_ten_minutes_and_must_be_positive(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("DATABASE_URL", DB_URL)
+    assert Settings(_env_file=None).idempotency_ttl_s == 600  # type: ignore[call-arg]
+    monkeypatch.setenv("IDEMPOTENCY_TTL_S", "0")
+    with pytest.raises(ValidationError):
+        Settings(_env_file=None)  # type: ignore[call-arg]
