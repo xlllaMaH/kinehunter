@@ -1,0 +1,221 @@
+import json
+from datetime import UTC, datetime
+
+import pytest
+from coordinator.db.session import create_engine
+from coordinator.services.live import load_worker_snapshot, worker_key
+from coordinator_stack import ENROLLMENT_KEY, Api
+from sqlalchemy import text
+
+pytestmark = pytest.mark.integration
+
+REGISTER = "/api/workers/register"
+
+
+async def sql(api: Api, query: str, **params: object) -> list[tuple[object, ...]]:
+    engine = create_engine(api.stack.database_url)
+    try:
+        async with engine.begin() as conn:
+            result = await conn.execute(text(query), params)
+            return [tuple(r) for r in result.all()] if result.returns_rows else []
+    finally:
+        await engine.dispose()
+
+
+async def register(api: Api, name: str) -> tuple[int, dict[str, str]]:
+    response = await api.client.post(
+        REGISTER,
+        json={"idempotency_key": "r", "name": name, "threads": 4},
+        headers={"X-Enrollment-Key": ENROLLMENT_KEY},
+    )
+    data = response.json()
+    return data["worker_id"], {"Authorization": f"Bearer {data['token']}"}
+
+
+async def beat(api: Api, worker_id: int, headers: dict[str, str], **body: object):  # type: ignore[no-untyped-def]
+    return await api.client.post(
+        f"/api/workers/{worker_id}/heartbeat",
+        json={"idempotency_key": "hb-1"} | body,
+        headers=headers,
+    )
+
+
+async def leased_chunk(api: Api, worker_id: int, job_status: str = "running") -> int:
+    rows = await sql(
+        api,
+        "INSERT INTO jobs (name, range_start, status) VALUES ('hb-job', 0, :s) RETURNING id",
+        s=job_status,
+    )
+    job_id = rows[0][0]
+    rows = await sql(
+        api,
+        'INSERT INTO range_chunks (job_id, start, "end", next_id, status, leased_by, '
+        "lease_expires_at) "
+        "VALUES (:j, 0, 999, 0, 'leased', :w, clock_timestamp() + interval '3 seconds') "
+        "RETURNING id",
+        j=job_id,
+        w=worker_id,
+    )
+    return int(rows[0][0])  # type: ignore[arg-type]
+
+
+async def test_heartbeat_marks_the_worker_alive_and_answers_with_its_settings(api: Api) -> None:
+    worker_id, headers = await register(api, "hb-basic")
+    await sql(api, "UPDATE workers SET status = 'offline', threads = 32 WHERE id = :i", i=worker_id)
+    before = datetime.now(UTC)
+    response = await beat(api, worker_id, headers)
+    assert response.status_code == 200
+    data = response.json()
+    assert data["threads"] == 32  # число потоков задаёт координатор
+    assert data["commands"] == []
+    assert 0 < data["rps_quota"] <= 100
+    status, seen = (
+        await sql(api, "SELECT status, last_heartbeat FROM workers WHERE id = :i", i=worker_id)
+    )[0]
+    assert status == "online"
+    assert isinstance(seen, datetime) and seen >= before
+
+
+async def test_the_request_needs_a_token_of_the_same_worker(api: Api) -> None:
+    worker_id, headers = await register(api, "hb-auth")
+    other_id, other_headers = await register(api, "hb-auth-other")
+    assert (await beat(api, worker_id, {})).status_code == 401
+    assert (await beat(api, worker_id, other_headers)).status_code == 403
+    assert (await beat(api, other_id, other_headers)).status_code == 200
+    assert headers != other_headers
+
+
+async def test_heartbeat_extends_the_leases_of_the_worker(api: Api) -> None:
+    worker_id, headers = await register(api, "hb-lease")
+    chunk_id = await leased_chunk(api, worker_id)
+    await beat(api, worker_id, headers)
+    (expires,) = (
+        await sql(api, "SELECT lease_expires_at FROM range_chunks WHERE id = :i", i=chunk_id)
+    )[0]
+    assert isinstance(expires, datetime)
+    assert (expires - datetime.now(UTC)).total_seconds() > 20  # было 3 секунды, стало около 30
+
+
+async def test_heartbeat_does_not_touch_the_leases_of_other_workers(api: Api) -> None:
+    mine, headers = await register(api, "hb-mine")
+    other, _ = await register(api, "hb-other")
+    foreign = await leased_chunk(api, other)
+    await beat(api, mine, headers)
+    (expires,) = (
+        await sql(api, "SELECT lease_expires_at FROM range_chunks WHERE id = :i", i=foreign)
+    )[0]
+    assert isinstance(expires, datetime)
+    assert (expires - datetime.now(UTC)).total_seconds() < 10
+
+
+async def test_the_snapshot_goes_to_redis_with_a_ttl(api: Api) -> None:
+    worker_id, headers = await register(api, "hb-redis")
+    await beat(
+        api,
+        worker_id,
+        headers,
+        resources={"cpu_percent": 12.5, "open_files": 3},
+        downloads=[{"item_id": 7, "bytes_done": 100}],
+    )
+    snapshot = await load_worker_snapshot(api.app.state.redis, worker_id)
+    assert snapshot is not None
+    assert snapshot["name"] == "hb-redis" and snapshot["status"] == "online"
+    assert snapshot["resources"]["cpu_percent"] == 12.5
+    assert snapshot["downloads"] == [{"item_id": 7, "bytes_done": 100}]
+    assert "ts" in snapshot
+    ttl = await api.app.state.redis.ttl(worker_key(worker_id))
+    assert 0 < ttl <= 15
+
+
+async def test_a_snapshot_vanishes_when_the_agent_goes_silent(api: Api) -> None:
+    worker_id, headers = await register(api, "hb-gone")
+    await beat(api, worker_id, headers)
+    await api.app.state.redis.expire(worker_key(worker_id), 1)
+    import asyncio
+
+    await asyncio.sleep(1.2)
+    assert await load_worker_snapshot(api.app.state.redis, worker_id) is None
+
+
+async def test_heartbeat_survives_a_dead_redis(api: Api) -> None:
+    class DeadRedis:
+        async def set(self, *args: object, **kwargs: object) -> None:
+            raise ConnectionError("redis://user:s3cret@host is down")
+
+    worker_id, headers = await register(api, "hb-noredis")
+    api.app.state.redis = DeadRedis()
+    response = await beat(api, worker_id, headers)
+    assert response.status_code == 200
+    assert "s3cret" not in response.text
+    (status,) = (await sql(api, "SELECT status FROM workers WHERE id = :i", i=worker_id))[0]
+    assert status == "online"  # источник истины остался в Postgres
+
+
+async def test_a_disabled_worker_is_told_to_pause(api: Api) -> None:
+    worker_id, headers = await register(api, "hb-disabled")
+    await sql(api, "UPDATE workers SET status = 'disabled' WHERE id = :i", i=worker_id)
+    data = (await beat(api, worker_id, headers)).json()
+    assert data["commands"] == ["pause"]
+    (status,) = (await sql(api, "SELECT status FROM workers WHERE id = :i", i=worker_id))[0]
+    assert status == "disabled"  # heartbeat не включает отключённого агента
+
+
+@pytest.mark.parametrize("job_status", ["stopping", "stopped", "failed"])
+async def test_an_agent_holding_a_block_of_a_stopped_job_is_told_to_cancel(
+    api: Api, job_status: str
+) -> None:
+    worker_id, headers = await register(api, f"hb-cancel-{job_status}")
+    await leased_chunk(api, worker_id, job_status=job_status)
+    assert (await beat(api, worker_id, headers)).json()["commands"] == ["cancel"]
+
+
+@pytest.mark.parametrize("job_status", ["running", "pausing", "paused", "completed"])
+async def test_other_job_states_do_not_cancel_the_agent(api: Api, job_status: str) -> None:
+    worker_id, headers = await register(api, f"hb-keep-{job_status}")
+    await leased_chunk(api, worker_id, job_status=job_status)
+    assert (await beat(api, worker_id, headers)).json()["commands"] == []
+
+
+async def test_the_rps_quota_is_shared_between_online_workers(api: Api) -> None:
+    await sql(api, "UPDATE workers SET status = 'offline'")
+    first, headers = await register(api, "hb-q1")
+    alone = (await beat(api, first, headers)).json()["rps_quota"]
+    assert alone == 30.0  # весь общий лимит одному агенту
+    for name in ("hb-q2", "hb-q3"):
+        await register(api, name)
+    shared = (await beat(api, first, headers)).json()["rps_quota"]
+    assert shared == pytest.approx(10.0)  # поровну на троих
+
+
+async def test_the_rps_quota_never_exceeds_the_hard_ceiling(api: Api) -> None:
+    from shared.config import HARD_MAX_RPS
+
+    worker_id, headers = await register(api, "hb-ceiling")
+    assert (await beat(api, worker_id, headers)).json()["rps_quota"] <= HARD_MAX_RPS
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"idempotency_key": ""},
+        {"downloads": [{"item_id": -1}]},
+        {"resources": {"cpu_percent": -1}},
+        {"x": 1},
+    ],
+)
+async def test_an_invalid_heartbeat_is_rejected(api: Api, body: dict[str, object]) -> None:
+    worker_id, headers = await register(api, "hb-invalid")
+    payload = {"idempotency_key": "k"} | body
+    response = await api.client.post(
+        f"/api/workers/{worker_id}/heartbeat", json=payload, headers=headers
+    )
+    assert response.status_code == 422
+
+
+async def test_no_secret_is_stored_in_the_snapshot(api: Api) -> None:
+    worker_id, headers = await register(api, "hb-secret")
+    await beat(api, worker_id, headers)
+    raw = await api.app.state.redis.get(worker_key(worker_id))
+    token = headers["Authorization"].split(" ")[1]
+    assert token not in raw
+    assert json.loads(raw)["name"] == "hb-secret"

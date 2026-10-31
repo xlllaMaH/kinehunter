@@ -244,3 +244,22 @@ async def extend_all(
         .execution_options(synchronize_session=False)
     )
     return len((await session.execute(stmt)).all())
+
+
+# Жёсткая остановка: у таких заданий агенту нужно бросить блок (cancel в ответе на heartbeat)
+_CANCELLING_JOBS = (JobStatus.STOPPING, JobStatus.STOPPED, JobStatus.FAILED)
+
+
+async def has_blocks_to_cancel(session: AsyncSession, worker_id: int) -> bool:
+    """У агента есть блок задания, которое останавливают или которое упало."""
+    found = await session.scalar(
+        select(RangeChunk.id)
+        .join(Job, Job.id == RangeChunk.job_id)
+        .where(
+            RangeChunk.leased_by == worker_id,
+            RangeChunk.status == ChunkStatus.LEASED,
+            Job.status.in_(_CANCELLING_JOBS),
+        )
+        .limit(1)
+    )
+    return found is not None

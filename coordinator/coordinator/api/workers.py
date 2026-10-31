@@ -3,13 +3,22 @@
 from typing import Annotated
 
 from fastapi import APIRouter, Header, Request
-from shared.protocol import RegisterRequest, RegisterResponse
+from shared.config import clamp_rps
+from shared.protocol import (
+    Command,
+    HeartbeatRequest,
+    HeartbeatResponse,
+    RegisterRequest,
+    RegisterResponse,
+)
+from shared.statuses import WorkerStatus
 
-from coordinator.api.deps import SessionDep
+from coordinator.api.deps import CurrentWorker, SessionDep
 from coordinator.api.errors import ApiError
 from coordinator.config import Settings
-from coordinator.db.repo import workers
+from coordinator.db.repo import chunks, workers
 from coordinator.security import issue_token, secrets_match
+from coordinator.services import live
 
 router = APIRouter(prefix="/api/workers", tags=["workers"])
 
@@ -43,4 +52,49 @@ async def register(
     await workers.set_token_hash(session, worker_id, token_hash)
     return RegisterResponse(
         worker_id=worker_id, token=token, heartbeat_interval_s=settings.heartbeat_interval_s
+    )
+
+
+@router.post("/{worker_id}/heartbeat", response_model=HeartbeatResponse)
+async def heartbeat(
+    body: HeartbeatRequest, request: Request, session: SessionDep, worker: CurrentWorker
+) -> HeartbeatResponse:
+    """Отмечает, что агент жив, продлевает его аренды и сообщает ему лимиты и команды.
+
+    Что делает координатор: `last_heartbeat` и статус в Postgres, снимок в Redis с TTL (потеря
+    Redis heartbeat не ломает), продление аренд всех блоков агента. В ответ: число потоков, свой
+    кусок общего лимита запросов и команды. CANCEL приходит, если агент держит блок задания,
+    которое останавливают; PAUSE, если оператор отключил самого агента. Мягкая пауза задания
+    команды не требует: новых блоков агент просто не получает (lease отвечает «подожди»).
+    """
+    settings: Settings = request.app.state.settings
+    status = await workers.touch_heartbeat(session, worker.id)
+    extended = await chunks.extend_all(
+        session, worker_id=worker.id, lease_seconds=settings.lease_seconds
+    )
+
+    commands: list[Command] = []
+    if status is WorkerStatus.DISABLED:
+        commands.append(Command.PAUSE)
+    if await chunks.has_blocks_to_cancel(session, worker.id):
+        commands.append(Command.CANCEL)
+
+    await live.save_worker_snapshot(
+        request.app.state.redis,
+        worker.id,
+        {
+            "name": worker.name,
+            "status": status.value if status else None,
+            "resources": body.resources.model_dump(mode="json") if body.resources else None,
+            "downloads": [d.model_dump(mode="json") for d in body.downloads],
+            "leased_chunks": extended,
+        },
+        ttl_s=settings.worker_state_ttl_s,
+    )
+
+    online = max(1, await workers.count_online(session))
+    return HeartbeatResponse(
+        rps_quota=clamp_rps(settings.total_rps / online),
+        threads=worker.threads,
+        commands=commands,
     )

@@ -81,3 +81,13 @@ async def set_token_hash(session: AsyncSession, worker_id: int, token_hash: str)
         .values(token_hash=token_hash)
         .execution_options(synchronize_session=False)
     )
+
+
+async def count_online(session: AsyncSession) -> int:
+    """Сколько агентов сейчас online (на них делится общий лимит запросов)."""
+    return int(
+        await session.scalar(
+            select(func.count()).select_from(Worker).where(Worker.status == WorkerStatus.ONLINE)
+        )
+        or 0
+    )

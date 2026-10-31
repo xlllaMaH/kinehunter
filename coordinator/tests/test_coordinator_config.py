@@ -79,3 +79,33 @@ def test_heartbeat_interval_defaults_to_five_seconds_and_must_be_positive(
     monkeypatch.setenv("HEARTBEAT_INTERVAL_S", "0")
     with pytest.raises(ValidationError):
         Settings(_env_file=None)  # type: ignore[call-arg]
+
+
+def test_lease_rps_and_snapshot_settings_have_safe_defaults(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("DATABASE_URL", DB_URL)
+    settings = Settings(_env_file=None)  # type: ignore[call-arg]
+    assert (settings.lease_seconds, settings.total_rps, settings.worker_state_ttl_s) == (
+        30,
+        30.0,
+        15,
+    )
+
+
+@pytest.mark.parametrize(
+    ("name", "value"),
+    [
+        ("LEASE_SECONDS", "0"),
+        ("TOTAL_RPS", "0"),
+        ("TOTAL_RPS", "100.5"),
+        ("WORKER_STATE_TTL_S", "-1"),
+    ],
+)
+def test_lease_rps_and_snapshot_settings_are_validated(
+    monkeypatch: pytest.MonkeyPatch, name: str, value: str
+) -> None:
+    monkeypatch.setenv("DATABASE_URL", DB_URL)
+    monkeypatch.setenv(name, value)
+    with pytest.raises(ValidationError):
+        Settings(_env_file=None)  # type: ignore[call-arg]

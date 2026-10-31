@@ -5,6 +5,7 @@ from typing import Self
 
 from pydantic import Field, SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+from shared.config import HARD_MAX_RPS
 
 
 class Settings(BaseSettings):
@@ -18,6 +19,12 @@ class Settings(BaseSettings):
     agent_enrollment_key: SecretStr | None = None
     # Как часто агент шлёт heartbeat; координатор сообщает это число при регистрации.
     heartbeat_interval_s: float = Field(default=5.0, gt=0)
+    # Аренда блока: три пропущенных heartbeat и запас (см. DEFAULT_LEASE_SECONDS в repo/chunks.py)
+    lease_seconds: int = Field(default=30, gt=0)
+    # Общий RPS на цель делится поровну между агентами онлайн; потолок HARD_MAX_RPS зашит в shared
+    total_rps: float = Field(default=30.0, gt=0, le=HARD_MAX_RPS)
+    # Снимок агента в Redis живёт три heartbeat: пропал агент, пропал и снимок
+    worker_state_ttl_s: int = Field(default=15, gt=0)
 
     @model_validator(mode="after")
     def _check_urls(self) -> Self:
