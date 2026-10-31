@@ -415,7 +415,7 @@ SIGTERM: перестать брать новое, отправить после
 **Каркас**
 
 - [x] **4.00** Сервис `coordinator` в compose: uvicorn, healthcheck `/health`, старт после `migrate`
-- [ ] **4.01** `main.py`, конфиг из env (`WORKER_NAME`, `COORDINATOR_URL`, `THREADS`, `STORAGE_PATH`), Dockerfile, сервис в compose
+- [x] **4.01** `main.py`, конфиг из env (`WORKER_NAME`, `COORDINATOR_URL`, `THREADS`, `STORAGE_PATH`), Dockerfile, сервис в compose
 - [ ] **4.02** `client.py`: HTTP-клиент координатора со схемами из `shared/protocol.py`
 - [ ] **4.03** Регистрация при старте
 - [ ] **4.04** `resources.py`: CPU, load average, RAM и swap, диск, сеть, дисковый IO, открытые файлы, uptime

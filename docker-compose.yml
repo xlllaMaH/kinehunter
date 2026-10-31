@@ -81,5 +81,26 @@ services:
       timeout: 3s
       retries: 10
 
+  # Один агент для MVP-1. Три агента (worker-01..03 с разными ресурсами) появятся на этапе 5.
+  agent:
+    build:
+      context: .
+      dockerfile: agent/Dockerfile
+    environment:
+      WORKER_NAME: worker-01
+      COORDINATOR_URL: http://coordinator:8000
+      THREADS: 16
+      STORAGE_PATH: /data
+      AGENT_ENROLLMENT_KEY: ${AGENT_ENROLLMENT_KEY:?задай AGENT_ENROLLMENT_KEY в .env}
+      TARGET_BASE_URL: http://mock:8001
+    volumes:
+      - agent-data:/data
+    depends_on:
+      coordinator:
+        condition: service_healthy
+      mock:
+        condition: service_healthy
+
 volumes:
   postgres-data:
+  agent-data:
