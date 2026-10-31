@@ -7,6 +7,8 @@ from fastapi import APIRouter, Depends
 from mock.config import Settings, get_settings
 from mock.domain.catalog import Outcome, resolve
 from mock.domain.content import expected_sha256
+from mock.domain.hls import segment_count
+from mock.domain.ids import slug_for, uuid_for
 from mock.middleware.stats import STATS
 
 router = APIRouter(prefix="/_admin")
@@ -28,13 +30,16 @@ async def reset() -> dict[str, str]:
 async def expected(
     video_id: int, settings: Annotated[Settings, Depends(get_settings)]
 ) -> dict[str, object]:
-    """Эталон для проверки загрузки: исход, название, размер и sha256 файла."""
+    """Эталон для проверки загрузки: исход, название, размер, sha256, адреса и число сегментов."""
     entry = resolve(video_id, settings)
     has_file = entry.outcome is Outcome.FOUND
     return {
         "id": video_id,
         "outcome": entry.outcome,
         "title": entry.title,
+        "slug": slug_for(settings.seed, video_id),
+        "uuid": uuid_for(settings.seed, video_id),
         "size": entry.size if has_file else None,
         "sha256": expected_sha256(settings.seed, video_id, entry.size) if has_file else None,
+        "segments": segment_count(entry.size, settings.segment_bytes) if has_file else None,
     }

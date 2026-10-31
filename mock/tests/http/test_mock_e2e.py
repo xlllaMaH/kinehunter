@@ -1,10 +1,8 @@
-"""Сквозные сценарии мока: то, что делает агент (страница -> ссылка -> докачка -> sha)."""
+"""Сквозные сценарии мока: то, что делает агент (страница, манифест, сегменты, sha)."""
 
 import hashlib
-import json
-import re
 from collections.abc import Iterator
-from urllib.parse import urlsplit
+from urllib.parse import urljoin, urlsplit
 
 import pytest
 from fastapi.testclient import TestClient
@@ -12,8 +10,17 @@ from mock.config import Settings, get_settings
 from mock.domain.catalog import Outcome, resolve
 from mock.main import app
 from mock.middleware.stats import STATS
+from mock_hls_helpers import (
+    best_variant,
+    download_best,
+    manifest_link,
+    open_page,
+    page_title,
+    parse_master,
+    segment_uris,
+)
 
-SETTINGS = Settings(seed=7, found_ratio=0.3, min_size=1000, max_size=60_000)
+SETTINGS = Settings(seed=7, found_ratio=0.3, min_size=1000, max_size=60_000, segment_bytes=8_000)
 
 
 @pytest.fixture
@@ -30,63 +37,60 @@ def found_ids(count: int) -> list[int]:
     return ids[:count]
 
 
-def file_path_from_page(html: str) -> str:
-    match = re.search(r'<script type="application/json" id="video-data">(.*?)</script>', html)
-    assert match
-    return urlsplit(json.loads(match.group(1))["file_url"]).path
+def manifest_path(client: TestClient, video_id: int) -> str:
+    link = manifest_link(open_page(client, video_id).text)
+    assert link is not None
+    return urlsplit(link).path
 
 
-def download_in_ranges(client: TestClient, path: str, size: int, chunk: int) -> bytes:
-    parts = []
-    for first in range(0, size, chunk):
-        last = min(first + chunk, size) - 1
-        response = client.get(path, headers={"Range": f"bytes={first}-{last}"})
-        assert response.status_code == 206
-        parts.append(response.content)
-    return b"".join(parts)
+def segment_paths(client: TestClient, manifest: str) -> list[str]:
+    master = client.get(manifest)
+    media_path = urljoin(manifest, best_variant(parse_master(master.text))["URI"])
+    media = client.get(media_path)
+    return [urljoin(urlsplit(media_path).path, uri) for uri in segment_uris(media.text)]
 
 
-def test_byte_by_byte_ranges_match_start_of_file(client: TestClient) -> None:
-    path = file_path_from_page(client.get(f"/{found_ids(1)[0]}").text)
-    whole = client.get(path).content
-    pieces = [client.get(path, headers={"Range": f"bytes={i}-{i}"}).content for i in range(60)]
-    assert b"".join(pieces) == whole[:60]
-
-
-@pytest.mark.parametrize("chunk", [4096, 100_000])
-def test_agent_flow_ranged_download_matches_reference(client: TestClient, chunk: int) -> None:
+def test_agent_flow_page_manifest_segments_sha(client: TestClient) -> None:
     video_id = found_ids(1)[0]
-    page = client.get(f"/{video_id}")
-    path = file_path_from_page(page.text)
-    size = int(client.head(path).headers["content-length"])
-    body = download_in_ranges(client, path, size, chunk)
+    page = open_page(client, video_id)
+    assert page_title(page.text) == resolve(video_id, SETTINGS).title
+    manifest = manifest_path(client, video_id)
+    body = b"".join(client.get(path).content for path in segment_paths(client, manifest))
     expected = client.get(f"/_admin/expected/{video_id}").json()
-    assert len(body) == expected["size"] == size
+    assert len(body) == expected["size"]
     assert hashlib.sha256(body).hexdigest() == expected["sha256"]
 
 
 def test_agent_flow_for_many_found_ids(client: TestClient) -> None:
     for video_id in found_ids(15):
-        path = file_path_from_page(client.get(f"/{video_id}").text)
         expected = client.get(f"/_admin/expected/{video_id}").json()
-        body = client.get(path).content
+        body = download_best(client, str(video_id))
         assert hashlib.sha256(body).hexdigest() == expected["sha256"], video_id
 
 
-def test_interrupted_download_resumes_from_part_size(client: TestClient) -> None:
+def test_interrupted_download_resumes_from_the_next_segment(client: TestClient) -> None:
     video_id = found_ids(1)[0]
-    path = file_path_from_page(client.get(f"/{video_id}").text)
+    paths = segment_paths(client, manifest_path(client, video_id))
+    assert len(paths) >= 2
     expected = client.get(f"/_admin/expected/{video_id}").json()
-    part = client.get(path, headers={"Range": "bytes=0-1233"}).content
-    rest = client.get(path, headers={"Range": f"bytes={len(part)}-"}).content
-    assert hashlib.sha256(part + rest).hexdigest() == expected["sha256"]
+    done = b"".join(client.get(path).content for path in paths[:1])
+    rest = b"".join(client.get(path).content for path in paths[1:])
+    assert hashlib.sha256(done + rest).hexdigest() == expected["sha256"]
+
+
+def test_the_same_segment_requested_twice_gives_the_same_bytes(client: TestClient) -> None:
+    video_id = found_ids(1)[0]
+    path = segment_paths(client, manifest_path(client, video_id))[0]
+    assert client.get(path).content == client.get(path).content
 
 
 def snapshot(client: TestClient, ids: range) -> list[tuple[int, str, bytes]]:
     result = []
     for i in ids:
-        page = client.get(f"/{i}")
-        body = client.get(f"/media/{i}/video.mp4").content if page.status_code == 200 else b""
+        page = open_page(client, i)
+        body = b""
+        if page.status_code == 200 and manifest_link(page.text):
+            body = download_best(client, str(i))
         result.append((page.status_code, page.text, body))
     return result
 
