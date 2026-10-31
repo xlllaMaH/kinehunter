@@ -9,6 +9,15 @@ from mock.api.pages import MIME_TYPE, render_page
 from mock.config import Settings, get_settings
 from mock.domain.catalog import Entry, Outcome, resolve
 from mock.domain.content import expected_sha256, iter_content
+from mock.domain.hls import (
+    PLAYLIST_MIME,
+    SEGMENT_MIME,
+    master_playlist,
+    media_playlist,
+    segment_bounds,
+    variant,
+)
+from mock.domain.ids import id_from_uuid
 from mock.domain.ranges import RangeNotSatisfiableError, parse_range
 
 router = APIRouter()
@@ -97,3 +106,57 @@ async def video_file_head(video_id: int, settings: SettingsDep) -> Response:
         "Content-Type": MIME_TYPE,
     }
     return Response(status_code=200, headers=headers)
+
+
+def _entry_by_key(key: str, settings: Settings) -> Entry | None:
+    """Видео по числовому id или по uuid из адреса манифеста; None, если ключ не наш."""
+    if key.isascii() and key.isdigit():
+        return resolve(int(key), settings)
+    video_id = id_from_uuid(settings.seed, key)
+    return None if video_id is None else resolve(video_id, settings)
+
+
+def _hls_entry(key: str, settings: Settings) -> Entry | Response:
+    """Видео с HLS-потоком или готовый ответ с ошибкой (как у страницы, плюс 404 без файла)."""
+    entry = _entry_by_key(key, settings)
+    if entry is None:
+        return PlainTextResponse("not found", status_code=404)
+    return _file_error_response(entry) or entry
+
+
+@router.get("/{key}/master.m3u8")
+async def master(key: str, settings: SettingsDep) -> Response:
+    entry = _hls_entry(key, settings)
+    if isinstance(entry, Response):
+        return entry
+    return PlainTextResponse(master_playlist(), media_type=PLAYLIST_MIME)
+
+
+@router.get("/{key}/media.m3u8")
+async def media(key: str, quality: int, settings: SettingsDep) -> Response:
+    entry = _hls_entry(key, settings)
+    if isinstance(entry, Response):
+        return entry
+    chosen = variant(quality, entry.size)
+    if chosen is None:
+        return PlainTextResponse("not found", status_code=404)
+    text = media_playlist(quality, chosen.size, settings.segment_bytes, settings.segment_seconds)
+    return PlainTextResponse(text, media_type=PLAYLIST_MIME)
+
+
+@router.get("/{key}/seg/{quality}/{index}.ts")
+async def segment(key: str, quality: int, index: int, settings: SettingsDep) -> Response:
+    entry = _hls_entry(key, settings)
+    if isinstance(entry, Response):
+        return entry
+    chosen = variant(quality, entry.size)
+    bounds = None if chosen is None else segment_bounds(chosen.size, settings.segment_bytes, index)
+    if chosen is None or bounds is None:
+        return PlainTextResponse("not found", status_code=404)
+    offset, length = bounds
+    video_id = entry.video_id
+    return StreamingResponse(
+        iter_content(settings.seed, video_id, chosen.size, offset, length, salt=chosen.salt),
+        media_type=SEGMENT_MIME,
+        headers={"Content-Length": str(length)},
+    )
