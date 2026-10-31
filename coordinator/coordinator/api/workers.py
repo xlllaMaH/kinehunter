@@ -7,10 +7,13 @@ from shared.config import clamp_rps
 from shared.protocol import (
     ChunkLease,
     Command,
+    CompleteRequest,
+    FailRequest,
     HeartbeatRequest,
     HeartbeatResponse,
     LeaseRequest,
     LeaseResponse,
+    OkResponse,
     ProgressRequest,
     ProgressResponse,
     RegisterRequest,
@@ -21,7 +24,9 @@ from shared.statuses import WorkerStatus
 from coordinator.api.deps import CurrentWorker, SessionDep
 from coordinator.api.errors import ApiError
 from coordinator.config import Settings
-from coordinator.db.repo import chunks, items, workers
+from coordinator.db.repo import chunks, events, items, workers
+from coordinator.db.repo.chunks import CloseOutcome
+from coordinator.domain.enums import EventLevel, OperationResult
 from coordinator.security import issue_token, secrets_match
 from coordinator.services import live
 
@@ -164,3 +169,65 @@ async def progress(
         )
     await items.upsert_many(session, chunk.job_id, body.results)
     return ProgressResponse(lease_until=chunk.lease_expires_at)
+
+
+@router.post("/{worker_id}/complete", response_model=OkResponse)
+async def complete(body: CompleteRequest, session: SessionDep, worker: CurrentWorker) -> OkResponse:
+    """Закрывает блок как выполненный: только владельцу и только если пройден весь блок."""
+    closed = await chunks.complete(session, chunk_id=body.chunk_id, worker_id=worker.id)
+    match closed.outcome:
+        case CloseOutcome.DONE:
+            assert closed.chunk is not None
+            await events.record(
+                session,
+                operation="chunk.complete",
+                result=OperationResult.SUCCESS,
+                job_id=closed.chunk.job_id,
+                worker_id=worker.id,
+                chunk_id=closed.chunk.id,
+                details={"start": closed.chunk.start, "end": closed.chunk.end},
+            )
+        case CloseOutcome.ALREADY_DONE:
+            pass  # повтор запроса: уже закрыт этим агентом
+        case CloseOutcome.INCOMPLETE:
+            assert closed.chunk is not None
+            raise ApiError(
+                409,
+                "chunk_incomplete",
+                f"next_id is {closed.chunk.next_id}, the chunk ends at {closed.chunk.end}: "
+                "send the missing progress before complete",
+            )
+        case _:
+            raise ApiError(409, "chunk_not_owned", "the chunk is no longer leased to this worker")
+    return OkResponse()
+
+
+@router.post("/{worker_id}/fail", response_model=OkResponse)
+async def fail(
+    body: FailRequest, request: Request, session: SessionDep, worker: CurrentWorker
+) -> OkResponse:
+    """Агент не смог обработать блок: блок вернётся в очередь или станет failed, если попытки
+    кончились. Причина попадает в журнал событий."""
+    settings: Settings = request.app.state.settings
+    closed = await chunks.fail(
+        session,
+        chunk_id=body.chunk_id,
+        worker_id=worker.id,
+        max_attempts=settings.chunk_max_attempts,
+    )
+    if closed.outcome is CloseOutcome.NOT_OWNER or closed.chunk is None:
+        raise ApiError(409, "chunk_not_owned", "the chunk is no longer leased to this worker")
+    exhausted = closed.outcome is CloseOutcome.FAILED
+    await events.record(
+        session,
+        operation="chunk.fail",
+        result=OperationResult.FAILURE,
+        level=EventLevel.ERROR if exhausted else EventLevel.WARNING,
+        job_id=closed.chunk.job_id,
+        worker_id=worker.id,
+        chunk_id=closed.chunk.id,
+        error_code="chunk_failed",
+        message=body.reason,
+        details={"outcome": closed.outcome.value, "attempt": closed.chunk.attempt},
+    )
+    return OkResponse()

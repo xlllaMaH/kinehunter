@@ -119,3 +119,13 @@ def test_the_idle_wait_defaults_to_five_seconds_and_must_be_positive(
     monkeypatch.setenv("LEASE_IDLE_WAIT_S", "0")
     with pytest.raises(ValidationError):
         Settings(_env_file=None)  # type: ignore[call-arg]
+
+
+def test_chunk_max_attempts_defaults_to_three_and_must_be_at_least_one(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("DATABASE_URL", DB_URL)
+    assert Settings(_env_file=None).chunk_max_attempts == 3  # type: ignore[call-arg]
+    monkeypatch.setenv("CHUNK_MAX_ATTEMPTS", "0")
+    with pytest.raises(ValidationError):
+        Settings(_env_file=None)  # type: ignore[call-arg]

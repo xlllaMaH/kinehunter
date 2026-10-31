@@ -1,7 +1,9 @@
 """Блоки диапазона: создание пачки и выдача блока агенту. Коммитит вызывающий код."""
 
 from collections.abc import Sequence
+from dataclasses import dataclass
 from datetime import timedelta
+from enum import StrEnum
 
 from shared.statuses import ChunkStatus, JobStatus, WorkerStatus
 from sqlalchemy import and_, exists, func, or_, select, update
@@ -283,3 +285,75 @@ async def has_blocks_to_cancel(session: AsyncSession, worker_id: int) -> bool:
         .limit(1)
     )
     return found is not None
+
+
+class CloseOutcome(StrEnum):
+    DONE = "done"  # блок закрыт как выполненный
+    ALREADY_DONE = "already_done"  # повтор complete того же агента
+    RETRY = "retry"  # fail: блок вернулся в очередь, его возьмёт другой агент
+    FAILED = "failed"  # fail: попытки кончились, блок помечен failed
+    NOT_OWNER = "not_owner"  # блок не принадлежит агенту (отдан другому, закрыт, неизвестен)
+    INCOMPLETE = "incomplete"  # complete, но `next_id` не дошёл до конца блока
+
+
+@dataclass(frozen=True)
+class Closed:
+    outcome: CloseOutcome
+    chunk: RangeChunk | None = None
+
+
+async def _own_chunk(session: AsyncSession, chunk_id: int) -> RangeChunk | None:
+    return await session.scalar(
+        select(RangeChunk)
+        .where(RangeChunk.id == chunk_id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+
+
+async def complete(session: AsyncSession, *, chunk_id: int, worker_id: int) -> Closed:
+    """Закрывает блок как выполненный. Только владелец и только если пройден весь блок.
+
+    Условие `next_id == end + 1` не даёт закрыть блок с дырой: если часть progress потерялась,
+    агент получает INCOMPLETE и доотправляет недостающее. Повтор complete того же агента это
+    ALREADY_DONE, а не ошибка (at-least-once).
+    """
+    chunk = await _own_chunk(session, chunk_id)
+    if chunk is None:
+        return Closed(CloseOutcome.NOT_OWNER)
+    if chunk.status is ChunkStatus.DONE and chunk.leased_by == worker_id:
+        return Closed(CloseOutcome.ALREADY_DONE, chunk)
+    if chunk.status is not ChunkStatus.LEASED or chunk.leased_by != worker_id:
+        return Closed(CloseOutcome.NOT_OWNER, chunk)
+    if chunk.next_id != chunk.end + 1:
+        return Closed(CloseOutcome.INCOMPLETE, chunk)
+    chunk.status = ChunkStatus.DONE
+    chunk.lease_expires_at = None  # leased_by остаётся: кто обработал блок
+    await session.flush()
+    return Closed(CloseOutcome.DONE, chunk)
+
+
+async def fail(
+    session: AsyncSession, *, chunk_id: int, worker_id: int, max_attempts: int
+) -> Closed:
+    """Агент не смог обработать блок. Блок возвращается в очередь или, если попытки кончились,
+    помечается failed (иначе блок, на котором падают все агенты, ходил бы по кругу вечно).
+
+    При возврате в очередь `next_id` сохраняется: следующий агент продолжит с того же места.
+    """
+    if max_attempts < 1:
+        raise ValueError("max_attempts must be at least 1")
+    chunk = await _own_chunk(session, chunk_id)
+    if chunk is None or chunk.status is not ChunkStatus.LEASED or chunk.leased_by != worker_id:
+        return Closed(CloseOutcome.NOT_OWNER, chunk)
+    if chunk.attempt < max_attempts:
+        chunk.status = ChunkStatus.PENDING
+        chunk.leased_by = None
+        chunk.lease_expires_at = None
+        outcome = CloseOutcome.RETRY
+    else:
+        chunk.status = ChunkStatus.FAILED
+        chunk.lease_expires_at = None
+        outcome = CloseOutcome.FAILED
+    await session.flush()
+    return Closed(outcome, chunk)

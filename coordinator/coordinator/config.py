@@ -21,6 +21,8 @@ class Settings(BaseSettings):
     heartbeat_interval_s: float = Field(default=5.0, gt=0)
     # Аренда блока: три пропущенных heartbeat и запас (см. DEFAULT_LEASE_SECONDS в repo/chunks.py)
     lease_seconds: int = Field(default=30, gt=0)
+    # Сколько раз блок можно выдать, прежде чем после fail он станет failed, а не вернётся в очередь
+    chunk_max_attempts: int = Field(default=3, ge=1)
     # Сколько агенту ждать, если свободных блоков нет (ответ lease: «подожди N секунд»)
     lease_idle_wait_s: float = Field(default=5.0, gt=0)
     # Общий RPS на цель делится поровну между агентами онлайн; потолок HARD_MAX_RPS зашит в shared
