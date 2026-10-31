@@ -1,5 +1,8 @@
 """Клиент агента против настоящего координатора: приложение, Postgres, Redis."""
 
+import asyncio
+from pathlib import Path
+
 import httpx
 import pytest
 from agent.client import (
@@ -8,6 +11,9 @@ from agent.client import (
     TransientError,
     UnauthorizedError,
 )
+from agent.config import AgentSettings
+from agent.main import serve
+from agent.registration import RegistrationRefusedError, agent_version
 from coordinator.db.session import create_engine
 from coordinator_stack import ENROLLMENT_KEY, Api
 from shared.protocol import ActiveDownload, ItemResult, ResourceSnapshot
@@ -193,3 +199,69 @@ async def test_an_unreachable_coordinator_raises_a_transient_error() -> None:
     client = CoordinatorClient(http, enrollment_key="x", attempts=2, sleep=no_sleep)
     with pytest.raises(TransientError):
         await client.register("client-lonely", 4)
+
+
+# --- регистрация при старте агента ----------------------------------------------------------
+
+
+def agent_settings(
+    tmp_path: Path, key: str = ENROLLMENT_KEY, name: str = "boot-agent"
+) -> AgentSettings:
+    return AgentSettings(
+        worker_name=name,
+        coordinator_url="http://test",
+        threads=12,
+        storage_path=tmp_path / "data",
+        AGENT_ENROLLMENT_KEY=key,  # type: ignore[call-arg]
+    )
+
+
+async def wait_for_rows(api: Api, query: str, wait_s: float = 5.0) -> list[tuple[object, ...]]:
+    deadline = asyncio.get_running_loop().time() + wait_s
+    while True:
+        rows = await sql(api, query)
+        if rows or asyncio.get_running_loop().time() > deadline:
+            return rows
+        await asyncio.sleep(0.05)
+
+
+async def test_the_agent_registers_itself_when_it_starts(api: Api, tmp_path: Path) -> None:
+    stop = asyncio.Event()
+    task = asyncio.create_task(serve(agent_settings(tmp_path), stop, http=api.client))
+    rows = await wait_for_rows(
+        api,
+        "SELECT name, threads, status, version, token_hash IS NOT NULL FROM workers "
+        "WHERE name = 'boot-agent'",
+    )
+    assert rows == [("boot-agent", 12, "online", agent_version(), True)]
+    assert not task.done()  # зарегистрировался и работает дальше
+    stop.set()
+    await asyncio.wait_for(task, timeout=3)
+
+
+async def test_an_agent_with_a_wrong_key_is_refused_and_creates_nothing(
+    api: Api, tmp_path: Path
+) -> None:
+    settings = agent_settings(tmp_path, key="wrong-key", name="boot-intruder")
+    with pytest.raises(RegistrationRefusedError) as info:
+        await serve(settings, asyncio.Event(), http=api.client)
+    assert "bad_enrollment_key" in str(info.value)
+    assert "wrong-key" not in str(info.value)
+    assert await sql(api, "SELECT count(*) FROM workers WHERE name = 'boot-intruder'") == [(0,)]
+
+
+async def test_a_restarted_agent_registers_again_and_keeps_its_row(
+    api: Api, tmp_path: Path
+) -> None:
+    for _ in range(2):
+        stop = asyncio.Event()
+        task = asyncio.create_task(
+            serve(agent_settings(tmp_path, name="boot-restart"), stop, http=api.client)
+        )
+        await wait_for_rows(api, "SELECT 1 FROM workers WHERE name = 'boot-restart'")
+        await asyncio.sleep(0.2)
+        stop.set()
+        await asyncio.wait_for(task, timeout=3)
+    assert await sql(
+        api, "SELECT count(*), max(threads) FROM workers WHERE name = 'boot-restart'"
+    ) == [(1, 12)]

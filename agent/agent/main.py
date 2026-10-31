@@ -1,4 +1,4 @@
-"""Точка входа агента: настройки, логи, корректная остановка по SIGINT и SIGTERM."""
+"""Точка входа агента: настройки, логи, регистрация, корректная остановка по SIGINT и SIGTERM."""
 
 import asyncio
 import logging
@@ -6,11 +6,17 @@ import signal
 import sys
 from contextlib import suppress
 
+import httpx
 from pydantic import ValidationError
 
+from agent.client import CoordinatorClient
 from agent.config import AgentSettings, load_settings
+from agent.registration import RegistrationRefusedError, register
+from agent.runtime import until_stopped
 
 logger = logging.getLogger("agent")
+
+HTTP_TIMEOUT_S = 10.0
 
 
 def configure_logging(level: str) -> None:
@@ -20,6 +26,8 @@ def configure_logging(level: str) -> None:
         stream=sys.stderr,
         force=True,
     )
+    # httpx на уровне INFO печатает каждый запрос целиком (с адресами): это шум и риск утечки
+    logging.getLogger("httpx").setLevel(logging.WARNING)
 
 
 def install_stop_handlers(stop: asyncio.Event) -> None:
@@ -31,8 +39,13 @@ def install_stop_handlers(stop: asyncio.Event) -> None:
             loop.add_signal_handler(sig, stop.set)
 
 
-async def serve(settings: AgentSettings, stop: asyncio.Event) -> None:
-    """Работа агента до сигнала остановки. Циклы регистрации, heartbeat и блоков добавятся здесь."""
+async def serve(
+    settings: AgentSettings, stop: asyncio.Event, *, http: httpx.AsyncClient | None = None
+) -> None:
+    """Работа агента до сигнала остановки. Циклы heartbeat и блоков добавятся здесь.
+
+    `http` позволяет подставить клиент (в тестах без сети); по умолчанию создаётся свой.
+    """
     logger.info(
         "agent %s started: coordinator=%s target=%s threads=%d",
         settings.worker_name,
@@ -41,8 +54,20 @@ async def serve(settings: AgentSettings, stop: asyncio.Event) -> None:
         settings.threads,
     )
     settings.storage_path.mkdir(parents=True, exist_ok=True)
-    await stop.wait()
-    logger.info("agent %s stopped", settings.worker_name)
+    owns_http = http is None
+    http = http or httpx.AsyncClient(
+        base_url=settings.coordinator_url, timeout=httpx.Timeout(HTTP_TIMEOUT_S)
+    )
+    try:
+        client = CoordinatorClient(http, enrollment_key=settings.enrollment_key.get_secret_value())
+        registered = await until_stopped(register(client, settings, stop), stop)
+        if registered is None:
+            return  # остановили, пока координатор был недоступен
+        await stop.wait()
+    finally:
+        if owns_http:
+            await http.aclose()
+        logger.info("agent %s stopped", settings.worker_name)
 
 
 async def run(settings: AgentSettings) -> None:
@@ -62,8 +87,12 @@ def main() -> int:
         print(f"agent: invalid configuration: {problems}", file=sys.stderr)  # noqa: T201
         return 2
     configure_logging(settings.log_level)
-    with suppress(KeyboardInterrupt):
-        asyncio.run(run(settings))
+    try:
+        with suppress(KeyboardInterrupt):
+            asyncio.run(run(settings))
+    except RegistrationRefusedError as exc:
+        logger.error("%s", exc)
+        return 3
     return 0
 
 
