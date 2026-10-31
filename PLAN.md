@@ -418,7 +418,7 @@ SIGTERM: перестать брать новое, отправить после
 - [x] **4.01** `main.py`, конфиг из env (`WORKER_NAME`, `COORDINATOR_URL`, `THREADS`, `STORAGE_PATH`), Dockerfile, сервис в compose
 - [x] **4.02** `client.py`: HTTP-клиент координатора со схемами из `shared/protocol.py`
 - [x] **4.03** Регистрация при старте
-- [ ] **4.04** `resources.py`: CPU, load average, RAM и swap, диск, сеть, дисковый IO, открытые файлы, uptime
+- [x] **4.04** `resources.py`: CPU, load average, RAM и swap, диск, сеть, дисковый IO, открытые файлы, uptime
 - [ ] **4.05** Цикл heartbeat каждые 5 с
 
 **Проверка id**
