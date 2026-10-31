@@ -5,9 +5,12 @@ from typing import Annotated
 from fastapi import APIRouter, Header, Request
 from shared.config import clamp_rps
 from shared.protocol import (
+    ChunkLease,
     Command,
     HeartbeatRequest,
     HeartbeatResponse,
+    LeaseRequest,
+    LeaseResponse,
     RegisterRequest,
     RegisterResponse,
 )
@@ -97,4 +100,28 @@ async def heartbeat(
         rps_quota=clamp_rps(settings.total_rps / online),
         threads=worker.threads,
         commands=commands,
+    )
+
+
+@router.post("/{worker_id}/lease", response_model=LeaseResponse)
+async def lease(
+    body: LeaseRequest, request: Request, session: SessionDep, worker: CurrentWorker
+) -> LeaseResponse:
+    """Выдаёт агенту блок в аренду или просит подождать, если выдавать нечего.
+
+    Агент, который уже держит блок (перезапустился или повторил запрос), получает тот же блок.
+    Отключённый агент, пауза и остановка задания, пустая очередь: всё это «подожди N секунд».
+    """
+    settings: Settings = request.app.state.settings
+    chunk = await chunks.lease(session, worker_id=worker.id, lease_seconds=settings.lease_seconds)
+    if chunk is None or chunk.lease_expires_at is None:
+        return LeaseResponse(wait_s=settings.lease_idle_wait_s)
+    return LeaseResponse(
+        chunk=ChunkLease(
+            chunk_id=chunk.id,
+            start=chunk.start,
+            end=chunk.end,
+            next_id=chunk.next_id,
+            lease_until=chunk.lease_expires_at,
+        )
     )

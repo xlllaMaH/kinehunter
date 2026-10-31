@@ -21,6 +21,8 @@ class Settings(BaseSettings):
     heartbeat_interval_s: float = Field(default=5.0, gt=0)
     # Аренда блока: три пропущенных heartbeat и запас (см. DEFAULT_LEASE_SECONDS в repo/chunks.py)
     lease_seconds: int = Field(default=30, gt=0)
+    # Сколько агенту ждать, если свободных блоков нет (ответ lease: «подожди N секунд»)
+    lease_idle_wait_s: float = Field(default=5.0, gt=0)
     # Общий RPS на цель делится поровну между агентами онлайн; потолок HARD_MAX_RPS зашит в shared
     total_rps: float = Field(default=30.0, gt=0, le=HARD_MAX_RPS)
     # Снимок агента в Redis живёт три heartbeat: пропал агент, пропал и снимок

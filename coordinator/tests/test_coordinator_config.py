@@ -109,3 +109,13 @@ def test_lease_rps_and_snapshot_settings_are_validated(
     monkeypatch.setenv(name, value)
     with pytest.raises(ValidationError):
         Settings(_env_file=None)  # type: ignore[call-arg]
+
+
+def test_the_idle_wait_defaults_to_five_seconds_and_must_be_positive(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("DATABASE_URL", DB_URL)
+    assert Settings(_env_file=None).lease_idle_wait_s == 5.0  # type: ignore[call-arg]
+    monkeypatch.setenv("LEASE_IDLE_WAIT_S", "0")
+    with pytest.raises(ValidationError):
+        Settings(_env_file=None)  # type: ignore[call-arg]
