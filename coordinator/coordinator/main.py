@@ -5,7 +5,7 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 
-from coordinator.api import health
+from coordinator.api import errors, health, workers
 from coordinator.config import Settings, get_settings
 from coordinator.db.session import create_engine, create_session_factory
 from coordinator.redis import create_redis
@@ -20,6 +20,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         app.state.engine = engine
         app.state.session_factory = create_session_factory(engine)
         app.state.redis = redis
+        app.state.settings = cfg
         try:
             yield
         finally:
@@ -27,7 +28,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             await engine.dispose()
 
     application = FastAPI(title="Video discovery coordinator", lifespan=lifespan)
+    errors.install(application)
     application.include_router(health.router)
+    application.include_router(workers.router)
+    application.include_router(workers.agent_router)
     return application
 
 

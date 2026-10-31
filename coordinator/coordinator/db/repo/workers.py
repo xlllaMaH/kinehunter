@@ -71,3 +71,23 @@ async def touch_heartbeat(session: AsyncSession, worker_id: int) -> WorkerStatus
         .execution_options(synchronize_session=False)
     )
     return result.scalar_one_or_none()
+
+
+async def set_token_hash(session: AsyncSession, worker_id: int, token_hash: str) -> None:
+    """Сохраняет хеш нового токена агента; прежний токен перестаёт подходить."""
+    await session.execute(
+        update(Worker)
+        .where(Worker.id == worker_id)
+        .values(token_hash=token_hash)
+        .execution_options(synchronize_session=False)
+    )
+
+
+async def count_online(session: AsyncSession) -> int:
+    """Сколько агентов сейчас online (на них делится общий лимит запросов)."""
+    return int(
+        await session.scalar(
+            select(func.count()).select_from(Worker).where(Worker.status == WorkerStatus.ONLINE)
+        )
+        or 0
+    )

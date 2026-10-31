@@ -10,13 +10,17 @@ import asyncio
 import re
 from collections.abc import AsyncIterator, Iterator
 from dataclasses import dataclass
+from itertools import count
 from pathlib import Path
 
+import httpx
 import pytest
 from alembic import command
 from alembic.config import Config
-from coordinator.config import get_settings
+from coordinator.config import Settings, get_settings
 from coordinator.db.session import create_engine, create_session_factory
+from coordinator.main import create_app
+from fastapi import FastAPI
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -92,3 +96,39 @@ async def session(migrated: Stack) -> AsyncIterator[AsyncSession]:
             await db.rollback()
     finally:
         await engine.dispose()
+
+
+ENROLLMENT_KEY = "test-enrollment-key"
+
+
+@dataclass
+class Api:
+    """Настоящее приложение (lifespan, Postgres, Redis) и HTTP-клиент к нему."""
+
+    client: httpx.AsyncClient
+    app: FastAPI
+    stack: Stack
+
+
+@pytest.fixture
+async def api(migrated: Stack) -> AsyncIterator[Api]:
+    settings = Settings(
+        _env_file=None,  # type: ignore[call-arg]
+        database_url=migrated.database_url,  # type: ignore[arg-type]
+        redis_url=migrated.redis_url,  # type: ignore[arg-type]
+        agent_enrollment_key=ENROLLMENT_KEY,  # type: ignore[arg-type]
+    )
+    app = create_app(settings)
+    async with app.router.lifespan_context(app):
+        await app.state.redis.flushdb()
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            yield Api(client=client, app=app, stack=migrated)
+
+
+_keys = count(1)
+
+
+def fresh_key() -> str:
+    """Новый idempotency_key: каждый вызов в тесте это отдельный запрос, а не повтор прежнего."""
+    return f"test-{next(_keys)}"

@@ -158,3 +158,15 @@ async def done(
     )
     await _advance_item(session, row.item_id, ItemStatus.COMPLETED)
     return DoneOutcome.COMPLETED
+
+
+async def item_context(session: AsyncSession, download_id: int) -> tuple[int, int] | None:
+    """(job_id, external_id) элемента загрузки: для записи в журнал событий."""
+    row = (
+        await session.execute(
+            select(Item.job_id, Item.external_id)
+            .join(Download, Download.item_id == Item.id)
+            .where(Download.id == download_id)
+        )
+    ).one_or_none()
+    return None if row is None else (row.job_id, row.external_id)
