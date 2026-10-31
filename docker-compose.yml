@@ -27,8 +27,8 @@ services:
       timeout: 3s
       retries: 10
 
-  # Одноразовый сервис: применяет миграции и завершается. Координатор (этап 2.16+)
-  # будет зависеть от него через condition: service_completed_successfully.
+  # Одноразовый сервис: применяет миграции и завершается. Координатор ждёт его через
+  # condition: service_completed_successfully.
   migrate:
     build:
       context: .
@@ -39,6 +39,30 @@ services:
       postgres:
         condition: service_healthy
     restart: "no"
+
+  coordinator:
+    build:
+      context: .
+      dockerfile: coordinator/Dockerfile
+    command: ["uvicorn", "coordinator.main:app", "--host", "0.0.0.0", "--port", "8000"]
+    environment:
+      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
+      REDIS_URL: redis://redis:6379/0
+      AGENT_ENROLLMENT_KEY: ${AGENT_ENROLLMENT_KEY:?задай AGENT_ENROLLMENT_KEY в .env}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    ports:
+      - "${COORDINATOR_PORT:-8000}:8000"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
 
   mock:
     build:
@@ -57,5 +81,26 @@ services:
       timeout: 3s
       retries: 10
 
+  # Один агент для MVP-1. Три агента (worker-01..03 с разными ресурсами) появятся на этапе 5.
+  agent:
+    build:
+      context: .
+      dockerfile: agent/Dockerfile
+    environment:
+      WORKER_NAME: worker-01
+      COORDINATOR_URL: http://coordinator:8000
+      THREADS: 16
+      STORAGE_PATH: /data
+      AGENT_ENROLLMENT_KEY: ${AGENT_ENROLLMENT_KEY:?задай AGENT_ENROLLMENT_KEY в .env}
+      TARGET_BASE_URL: http://mock:8001
+    volumes:
+      - agent-data:/data
+    depends_on:
+      coordinator:
+        condition: service_healthy
+      mock:
+        condition: service_healthy
+
 volumes:
   postgres-data:
+  agent-data:
