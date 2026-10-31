@@ -1,5 +1,4 @@
 import hashlib
-import re
 from collections.abc import Iterator
 from urllib.parse import parse_qs, urljoin, urlsplit
 
@@ -11,6 +10,12 @@ from mock.domain.hls import BEST_QUALITY, QUALITIES, segment_count, variant
 from mock.domain.ids import uuid_for
 from mock.main import app
 from mock.middleware.stats import STATS
+from mock_hls_helpers import (
+    best_variant,
+    download_best,
+    parse_master,
+    segment_uris,
+)
 
 SETTINGS = Settings(seed=42, found_ratio=0.3, min_size=5_000, max_size=60_000, segment_bytes=8_000)
 
@@ -29,39 +34,6 @@ def find_id(outcome: Outcome) -> int:
         if resolve(video_id, SETTINGS).outcome is outcome:
             return video_id
     raise AssertionError(f"no id with outcome {outcome}")
-
-
-def parse_master(text: str) -> list[dict[str, str]]:
-    """Варианты мастер-плейлиста: атрибуты STREAM-INF и адрес медиаплейлиста."""
-    lines = text.splitlines()
-    result = []
-    for i, line in enumerate(lines):
-        if line.startswith("#EXT-X-STREAM-INF:"):
-            attrs = dict(re.findall(r'([A-Z-]+)=("[^"]*"|[^,]*)', line.split(":", 1)[1]))
-            result.append({**attrs, "URI": lines[i + 1]})
-    return result
-
-
-def best_variant(variants: list[dict[str, str]]) -> dict[str, str]:
-    return max(variants, key=lambda v: int(v["BANDWIDTH"]))
-
-
-def segment_uris(text: str) -> list[str]:
-    return [line for line in text.splitlines() if line and not line.startswith("#")]
-
-
-def download_best(client: TestClient, key: str) -> bytes:
-    """То, что делает агент: мастер, лучший вариант, медиаплейлист, сегменты по порядку."""
-    master_url = f"/{key}/master.m3u8"
-    master = client.get(master_url)
-    media_url = urljoin(master_url, best_variant(parse_master(master.text))["URI"])
-    media = client.get(media_url)
-    parts = []
-    for uri in segment_uris(media.text):
-        response = client.get(urljoin(urlsplit(media_url).path, uri))
-        assert response.status_code == 200
-        parts.append(response.content)
-    return b"".join(parts)
 
 
 # --- мастер-плейлист ------------------------------------------------------------------------

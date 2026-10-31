@@ -6,8 +6,8 @@ from threading import Lock
 
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
-# /123 — страница, /media/123/video.mp4 — файл
-_PATH = re.compile(r"/(?:media/(?P<file_id>\d+)/video\.mp4|(?P<page_id>\d+))", re.ASCII)
+# /123 — страница по числовому адресу
+_PATH = re.compile(r"/(?P<page_id>\d+)", re.ASCII)
 
 
 class Stats:
@@ -49,11 +49,7 @@ class StatsMiddleware:
         if match is None:
             await self.app(scope, receive, send)
             return
-        if match["file_id"] is not None:
-            video_id = int(match["file_id"])
-            kind = "file_head" if scope["method"] == "HEAD" else "file"
-        else:
-            video_id, kind = int(match["page_id"]), "page"
+        video_id, kind = int(match["page_id"]), "page"
 
         async def send_with_stats(message: Message) -> None:
             if message["type"] == "http.response.start":
