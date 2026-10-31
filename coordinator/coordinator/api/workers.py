@@ -26,6 +26,7 @@ from shared.statuses import WorkerStatus
 
 from coordinator.api.deps import CurrentWorker, SessionDep
 from coordinator.api.errors import ApiError
+from coordinator.api.idempotency import IdempotentRoute
 from coordinator.config import Settings
 from coordinator.db.repo import chunks, downloads, events, items, workers
 from coordinator.db.repo.chunks import CloseOutcome
@@ -35,6 +36,8 @@ from coordinator.security import issue_token, secrets_match
 from coordinator.services import live
 
 router = APIRouter(prefix="/api/workers", tags=["workers"])
+# Все POST агента после регистрации: повтор с тем же idempotency_key даёт тот же ответ
+agent_router = APIRouter(prefix="/api/workers", tags=["workers"], route_class=IdempotentRoute)
 
 
 def _check_enrollment_key(settings: Settings, supplied: str | None) -> None:
@@ -69,7 +72,7 @@ async def register(
     )
 
 
-@router.post("/{worker_id}/heartbeat", response_model=HeartbeatResponse)
+@agent_router.post("/{worker_id}/heartbeat", response_model=HeartbeatResponse)
 async def heartbeat(
     body: HeartbeatRequest, request: Request, session: SessionDep, worker: CurrentWorker
 ) -> HeartbeatResponse:
@@ -114,7 +117,7 @@ async def heartbeat(
     )
 
 
-@router.post("/{worker_id}/lease", response_model=LeaseResponse)
+@agent_router.post("/{worker_id}/lease", response_model=LeaseResponse)
 async def lease(
     body: LeaseRequest, request: Request, session: SessionDep, worker: CurrentWorker
 ) -> LeaseResponse:
@@ -138,7 +141,7 @@ async def lease(
     )
 
 
-@router.post("/{worker_id}/progress", response_model=ProgressResponse)
+@agent_router.post("/{worker_id}/progress", response_model=ProgressResponse)
 async def progress(
     body: ProgressRequest, request: Request, session: SessionDep, worker: CurrentWorker
 ) -> ProgressResponse:
@@ -175,7 +178,7 @@ async def progress(
     return ProgressResponse(lease_until=chunk.lease_expires_at)
 
 
-@router.post("/{worker_id}/complete", response_model=OkResponse)
+@agent_router.post("/{worker_id}/complete", response_model=OkResponse)
 async def complete(body: CompleteRequest, session: SessionDep, worker: CurrentWorker) -> OkResponse:
     """Закрывает блок как выполненный: только владельцу и только если пройден весь блок."""
     closed = await chunks.complete(session, chunk_id=body.chunk_id, worker_id=worker.id)
@@ -206,7 +209,7 @@ async def complete(body: CompleteRequest, session: SessionDep, worker: CurrentWo
     return OkResponse()
 
 
-@router.post("/{worker_id}/fail", response_model=OkResponse)
+@agent_router.post("/{worker_id}/fail", response_model=OkResponse)
 async def fail(
     body: FailRequest, request: Request, session: SessionDep, worker: CurrentWorker
 ) -> OkResponse:
@@ -237,7 +240,7 @@ async def fail(
     return OkResponse()
 
 
-@router.post("/{worker_id}/downloads/claim", response_model=DownloadClaimResponse)
+@agent_router.post("/{worker_id}/downloads/claim", response_model=DownloadClaimResponse)
 async def claim_download(
     body: DownloadClaimRequest, session: SessionDep, worker: CurrentWorker
 ) -> DownloadClaimResponse:
@@ -255,7 +258,7 @@ async def claim_download(
             raise ApiError(409, "not_downloadable", "the item has no file to download")
 
 
-@router.post("/{worker_id}/downloads/done", response_model=OkResponse)
+@agent_router.post("/{worker_id}/downloads/done", response_model=OkResponse)
 async def finish_download(
     body: DownloadDoneRequest, session: SessionDep, worker: CurrentWorker
 ) -> OkResponse:

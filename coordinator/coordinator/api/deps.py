@@ -2,7 +2,7 @@
 
 from typing import Annotated
 
-from fastapi import Depends, Header, Request
+from fastapi import Depends, Header
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from coordinator.api.errors import ApiError
@@ -32,13 +32,10 @@ def _bearer_token(authorization: str | None) -> str:
     return token.strip()
 
 
-async def current_worker(
-    worker_id: int,
-    request: Request,
-    session: SessionDep,
-    authorization: Annotated[str | None, Header()] = None,
+async def authenticate_worker(
+    session: AsyncSession, worker_id: int, authorization: str | None
 ) -> Worker:
-    """Агент, чей токен пришёл в запросе, а id берётся из пути `/api/workers/{worker_id}/...`.
+    """Проверяет токен агента из заголовка Authorization и сверяет его с id из пути.
 
     Нет заголовка, токен чужого вида, неизвестный агент или не тот секрет это 401 с одним и тем
     же ответом. Верный токен другого агента это 403: агент не может действовать от чужого имени.
@@ -55,6 +52,15 @@ async def current_worker(
     if worker.id != worker_id:
         raise ApiError(403, "wrong_worker", "the token belongs to another worker")
     return worker
+
+
+async def current_worker(
+    worker_id: int,
+    session: SessionDep,
+    authorization: Annotated[str | None, Header()] = None,
+) -> Worker:
+    """Агент запроса: токен из заголовка, id из пути `/api/workers/{worker_id}/...`."""
+    return await authenticate_worker(session, worker_id, authorization)
 
 
 CurrentWorker = Annotated[Worker, Depends(current_worker)]

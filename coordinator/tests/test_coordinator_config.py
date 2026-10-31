@@ -129,3 +129,13 @@ def test_chunk_max_attempts_defaults_to_three_and_must_be_at_least_one(
     monkeypatch.setenv("CHUNK_MAX_ATTEMPTS", "0")
     with pytest.raises(ValidationError):
         Settings(_env_file=None)  # type: ignore[call-arg]
+
+
+def test_idempotency_ttl_defaults_to_ten_minutes_and_must_be_positive(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("DATABASE_URL", DB_URL)
+    assert Settings(_env_file=None).idempotency_ttl_s == 600  # type: ignore[call-arg]
+    monkeypatch.setenv("IDEMPOTENCY_TTL_S", "0")
+    with pytest.raises(ValidationError):
+        Settings(_env_file=None)  # type: ignore[call-arg]

@@ -32,6 +32,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     errors.install(application)
     application.include_router(health.router)
     application.include_router(workers.router)
+    application.include_router(workers.agent_router)
     return application
 
 

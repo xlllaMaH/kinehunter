@@ -22,10 +22,14 @@ class ApiError(Exception):
         self.headers = headers
 
 
-async def _handle(_: Request, exc: Exception) -> JSONResponse:
-    assert isinstance(exc, ApiError)
+def error_response(exc: ApiError) -> JSONResponse:
     body = ErrorResponse(code=exc.code, detail=exc.detail)
     return JSONResponse(body.model_dump(), status_code=exc.status_code, headers=exc.headers)
+
+
+async def _handle(_: Request, exc: Exception) -> JSONResponse:
+    assert isinstance(exc, ApiError)
+    return error_response(exc)
 
 
 def install(app: FastAPI) -> None:

@@ -10,6 +10,7 @@ import asyncio
 import re
 from collections.abc import AsyncIterator, Iterator
 from dataclasses import dataclass
+from itertools import count
 from pathlib import Path
 
 import httpx
@@ -123,3 +124,11 @@ async def api(migrated: Stack) -> AsyncIterator[Api]:
         transport = httpx.ASGITransport(app=app)
         async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
             yield Api(client=client, app=app, stack=migrated)
+
+
+_keys = count(1)
+
+
+def fresh_key() -> str:
+    """Новый idempotency_key: каждый вызов в тесте это отдельный запрос, а не повтор прежнего."""
+    return f"test-{next(_keys)}"

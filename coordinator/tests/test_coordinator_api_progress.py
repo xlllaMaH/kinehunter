@@ -3,7 +3,7 @@ from datetime import UTC, datetime
 
 import pytest
 from coordinator.db.session import create_engine
-from coordinator_stack import ENROLLMENT_KEY, Api
+from coordinator_stack import ENROLLMENT_KEY, Api, fresh_key
 from sqlalchemy import text
 
 pytestmark = pytest.mark.integration
@@ -68,7 +68,12 @@ def result(external_id: int, status: str = "not_found", **fields: object) -> dic
 
 
 async def progress(api: Api, worker_id: int, headers: dict[str, str], chunk_id: int, **over):  # type: ignore[no-untyped-def]
-    body = {"idempotency_key": "p-1", "chunk_id": chunk_id, "results": [], "next_id": 0} | over
+    body = {
+        "idempotency_key": fresh_key(),
+        "chunk_id": chunk_id,
+        "results": [],
+        "next_id": 0,
+    } | over
     return await api.client.post(f"/api/workers/{worker_id}/progress", json=body, headers=headers)
 
 
@@ -306,6 +311,7 @@ async def test_parallel_progress_calls_of_one_block_keep_the_data_consistent(api
             chunk_id,
             results=[result(i, "not_found", http_status=404) for i in range(start, start + 50)],
             next_id=start + 50,
+            idempotency_key=f"batch-{start}",
         )
         for start in range(0, 500, 50)
     ]

@@ -2,7 +2,7 @@ import asyncio
 
 import pytest
 from coordinator.db.session import create_engine
-from coordinator_stack import ENROLLMENT_KEY, Api
+from coordinator_stack import ENROLLMENT_KEY, Api, fresh_key
 from sqlalchemy import text
 
 pytestmark = pytest.mark.integration
@@ -57,14 +57,14 @@ async def make_item(api: Api, status: str = "found") -> tuple[int, int]:
 async def claim(api: Api, worker_id: int, headers: dict[str, str], item_id: int):  # type: ignore[no-untyped-def]
     return await api.client.post(
         f"/api/workers/{worker_id}/downloads/claim",
-        json={"idempotency_key": "c-1", "item_id": item_id},
+        json={"idempotency_key": fresh_key(), "item_id": item_id},
         headers=headers,
     )
 
 
 async def done(api: Api, worker_id: int, headers: dict[str, str], download_id: int, **over):  # type: ignore[no-untyped-def]
     body = {
-        "idempotency_key": "d-1",
+        "idempotency_key": fresh_key(),
         "download_id": download_id,
         "path": "42/42/video.mp4",
         "size": 1234,

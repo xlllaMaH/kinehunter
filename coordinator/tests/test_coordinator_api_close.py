@@ -1,6 +1,6 @@
 import pytest
 from coordinator.db.session import create_engine
-from coordinator_stack import ENROLLMENT_KEY, Api
+from coordinator_stack import ENROLLMENT_KEY, Api, fresh_key
 from sqlalchemy import text
 
 pytestmark = pytest.mark.integration
@@ -60,7 +60,7 @@ async def leased(api: Api, name: str) -> tuple[int, dict[str, str], int, int]:
 async def post(api: Api, worker_id: int, headers: dict[str, str], action: str, **body: object):  # type: ignore[no-untyped-def]
     return await api.client.post(
         f"/api/workers/{worker_id}/{action}",
-        json={"idempotency_key": "c-1"} | body,
+        json={"idempotency_key": fresh_key()} | body,
         headers=headers,
     )
 

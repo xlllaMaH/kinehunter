@@ -4,7 +4,7 @@ from datetime import UTC, datetime
 import pytest
 from coordinator.db.session import create_engine
 from coordinator.services.live import load_worker_snapshot, worker_key
-from coordinator_stack import ENROLLMENT_KEY, Api
+from coordinator_stack import ENROLLMENT_KEY, Api, fresh_key
 from sqlalchemy import text
 
 pytestmark = pytest.mark.integration
@@ -35,7 +35,7 @@ async def register(api: Api, name: str) -> tuple[int, dict[str, str]]:
 async def beat(api: Api, worker_id: int, headers: dict[str, str], **body: object):  # type: ignore[no-untyped-def]
     return await api.client.post(
         f"/api/workers/{worker_id}/heartbeat",
-        json={"idempotency_key": "hb-1"} | body,
+        json={"idempotency_key": fresh_key()} | body,
         headers=headers,
     )
 

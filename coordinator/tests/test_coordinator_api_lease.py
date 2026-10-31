@@ -3,7 +3,7 @@ from datetime import UTC, datetime
 
 import pytest
 from coordinator.db.session import create_engine
-from coordinator_stack import ENROLLMENT_KEY, Api
+from coordinator_stack import ENROLLMENT_KEY, Api, fresh_key
 from shared.protocol import LeaseResponse
 from sqlalchemy import text
 
@@ -49,9 +49,11 @@ async def job_with_chunks(api: Api, *starts: int, status: str = "running") -> in
     return int(job_id)  # type: ignore[arg-type]
 
 
-async def lease(api: Api, worker_id: int, headers: dict[str, str], key: str = "l-1"):  # type: ignore[no-untyped-def]
+async def lease(api: Api, worker_id: int, headers: dict[str, str], key: str | None = None):  # type: ignore[no-untyped-def]
     return await api.client.post(
-        f"/api/workers/{worker_id}/lease", json={"idempotency_key": key}, headers=headers
+        f"/api/workers/{worker_id}/lease",
+        json={"idempotency_key": key or fresh_key()},
+        headers=headers,
     )
 
 
