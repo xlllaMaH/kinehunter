@@ -58,7 +58,7 @@ from agent.target import (
 
 logger = logging.getLogger("agent.download")
 
-MAX_ATTEMPTS = 4
+MAX_ATTEMPTS = 8
 BACKOFF_BASE_S = 0.5
 BACKOFF_MAX_S = 30.0
 HASH_CHUNK = 1024 * 1024
