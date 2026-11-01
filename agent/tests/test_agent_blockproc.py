@@ -7,6 +7,7 @@ import httpx
 import pytest
 from agent.blockproc import BlockContext, BlockOutcome, process_block
 from agent.client import ConflictError, TransientError, UnauthorizedError
+from agent.downloadq import DownloadQueue
 from agent.heartbeat import AgentState
 from agent.ratelimit import RateLimiter
 from agent.target import TargetClient, TargetNotAllowedError
@@ -165,6 +166,32 @@ async def test_a_found_video_is_enriched_from_its_page() -> None:
     assert found.title == "Урок & тест"
     assert found.page_url == f"{BASE}/7"
     assert found.file_url == f"{BASE}/{UUID}/master.m3u8"  # адрес из страницы
+
+
+async def test_found_videos_are_queued_for_download_after_their_batch_is_delivered() -> None:
+    def script(external_id: int, kind: str) -> Reply:
+        if external_id not in (3, 7):
+            return httpx.Response(404)
+        return httpx.Response(200, text=PLAYLIST if kind == "manifest" else PAGE)
+
+    h = Harness(script)
+    h.ctx.downloads = DownloadQueue(10)
+    answer = ProgressResponse(item_ids={3: 903, 7: 907})
+
+    async def progress(chunk_id: int, results: list[ItemResult], next_id: int) -> ProgressResponse:
+        return answer
+
+    h.coordinator.progress = progress  # type: ignore[method-assign]
+    await h.run(chunk(0, 9))
+    queued = [await h.ctx.downloads.get() for _ in range(len(h.ctx.downloads))]
+    assert sorted((j.item_id, j.external_id) for j in queued) == [(903, 3), (907, 7)]
+    assert all(j.manifest_url == f"{BASE}/{UUID}/master.m3u8" for j in queued)
+    assert all(j.title == "Урок & тест" for j in queued)
+
+
+async def test_without_a_download_queue_found_videos_are_only_reported() -> None:
+    h = Harness(lambda *_: httpx.Response(200, text=PLAYLIST))
+    assert await h.run(chunk(0, 2)) is BlockOutcome.COMPLETED
 
 
 async def test_a_found_video_without_a_readable_page_is_still_reported() -> None:

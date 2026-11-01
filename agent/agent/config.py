@@ -21,6 +21,9 @@ class AgentSettings(BaseSettings):
     enrollment_key: SecretStr = Field(validation_alias="AGENT_ENROLLMENT_KEY")
     # Цель запросов. Хост должен быть в ALLOWED_TARGET_HOSTS (по умолчанию только mock)
     target_base_url: str = "http://mock:8001"
+    # Сколько видео качается одновременно и сколько найденных ждёт очереди на скачивание
+    download_workers: int = Field(default=2, gt=0, le=64)
+    download_queue_limit: int = Field(default=200, gt=0, le=100_000)
     log_level: str = "INFO"
 
     @field_validator("worker_name")
