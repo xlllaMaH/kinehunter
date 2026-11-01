@@ -423,7 +423,7 @@ SIGTERM: перестать брать новое, отправить после
 
 **Проверка id**
 
-- [ ] **4.06** Рабочий цикл: lease → обработка → complete
+- [x] **4.06** Рабочий цикл: lease → обработка → complete
 - [x] **4.07** Обработка блока: `asyncio.Semaphore(threads)` + `TaskGroup` от `next_id` до `end`
 - [x] **4.07a** `ratelimit.py`: токен-бакет со скоростью из heartbeat, потолок `HARD_MAX_RPS` из кода, пауза по `Retry-After`
 - [x] **4.08** HTTP-клиент к цели с проверкой `ALLOWED_TARGET_HOSTS` и тайм-аутом
