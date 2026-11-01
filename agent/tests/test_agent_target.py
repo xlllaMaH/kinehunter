@@ -38,6 +38,15 @@ class CountingLimiter:
         self.acquired += 1
 
 
+class ReportingLimiter(CountingLimiter):
+    def __init__(self) -> None:
+        super().__init__()
+        self.reports: list[int | None] = []
+
+    def report(self, status: int | None) -> None:
+        self.reports.append(status)
+
+
 @pytest.fixture(autouse=True)
 def default_hosts(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("ALLOWED_TARGET_HOSTS", raising=False)  # по умолчанию разрешён только mock
@@ -48,6 +57,27 @@ def ok(text: str = "hello") -> httpx.Response:
 
 
 # --- хост ----------------------------------------------------------------------------------
+
+
+async def test_every_answer_and_every_network_failure_is_reported_to_the_limiter() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/boom":
+            raise httpx.ConnectError("down")
+        return httpx.Response(429 if request.url.path == "/busy" else 200)
+
+    limiter = ReportingLimiter()
+    client = Wire(handler).client(limiter=limiter)
+    await client.get(f"{BASE}/ok")
+    await client.get(f"{BASE}/busy")
+    with pytest.raises(TargetUnavailableError):
+        await client.get(f"{BASE}/boom")
+    assert limiter.reports == [200, 429, None]
+
+
+async def test_a_limiter_without_feedback_still_works() -> None:
+    limiter = CountingLimiter()
+    await Wire(lambda r: ok()).client(limiter=limiter).get(f"{BASE}/x")
+    assert limiter.acquired == 1
 
 
 async def test_an_allowed_host_is_requested() -> None:

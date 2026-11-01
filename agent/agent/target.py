@@ -90,9 +90,18 @@ class TargetClient:
             await self._limiter.acquire()
         try:
             request = self._http.build_request("GET", url)
-            return await self._http.send(request, stream=True)
+            response = await self._http.send(request, stream=True)
         except httpx.TransportError as exc:
+            self._report(None)
             raise TargetUnavailableError(f"target unavailable: {type(exc).__name__}") from exc
+        self._report(response.status_code)
+        return response
+
+    def _report(self, status: int | None) -> None:
+        """Итог запроса лимитеру, если он умеет подстраивать темп (AIMD)."""
+        report = getattr(self._limiter, "report", None)
+        if report is not None:
+            report(status)
 
     @asynccontextmanager
     async def stream(self, url: str) -> AsyncIterator[httpx.Response]:

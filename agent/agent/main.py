@@ -8,7 +8,7 @@ from contextlib import suppress
 
 import httpx
 from pydantic import ValidationError
-from shared.config import rps_ceiling
+from shared.config import HARD_MAX_RPS, rps_ceiling
 
 from agent.blockproc import BlockContext
 from agent.client import CoordinatorClient
@@ -86,8 +86,11 @@ async def serve(
         async def reregister() -> object:
             return await register(client, settings, stop, resources=collector.snapshot_async)
 
+        ceiling = rps_ceiling(settings.target_base_url)
         limiter = RateLimiter(
-            lambda: state.rps_quota, ceiling=rps_ceiling(settings.target_base_url)
+            lambda: state.rps_quota,
+            ceiling=ceiling,
+            adaptive=ceiling < HARD_MAX_RPS,  # AIMD только для настоящего сайта, не для мока
         )
         target = TargetClient(target_http or make_http_client(), limiter=limiter)
         queue = DownloadQueue(settings.download_queue_limit)

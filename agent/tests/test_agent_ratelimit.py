@@ -1,7 +1,14 @@
 import asyncio
 
 import pytest
-from agent.ratelimit import HARD_MAX_RPS, INITIAL_RPS, MIN_RPS, RateLimiter
+from agent.ratelimit import (
+    AIMD_MIN_RPS,
+    DECREASE_COOLDOWN_S,
+    HARD_MAX_RPS,
+    INITIAL_RPS,
+    MIN_RPS,
+    RateLimiter,
+)
 from shared.config import rps_ceiling
 
 
@@ -180,3 +187,87 @@ async def test_real_time_rate_is_close_to_the_quota() -> None:
     await spend(limiter, 20)
     elapsed = time.monotonic() - started
     assert 0.3 <= elapsed <= 1.2  # около 20/40 = 0,5 с за вычетом стартового запаса
+
+
+# --- AIMD для настоящего сайта --------------------------------------------------------------
+
+
+def adaptive_limiter(fake: FakeTime, quota: float | None = 1000.0, ceiling: float = 50.0):  # type: ignore[no-untyped-def]
+    return RateLimiter(
+        lambda: quota,
+        ceiling=ceiling,
+        adaptive=True,
+        clock=fake.clock,
+        sleep=fake.sleep,
+    )
+
+
+def test_aimd_starts_slowly_whatever_the_quota_is() -> None:
+    limiter = adaptive_limiter(FakeTime())
+    assert limiter.current_rate() == INITIAL_RPS == limiter.aimd_rate
+
+
+def test_aimd_grows_while_the_target_answers_and_stops_at_the_ceiling() -> None:
+    limiter = adaptive_limiter(FakeTime(), ceiling=8.0)
+    previous = limiter.current_rate()
+    for _ in range(20):
+        limiter.report(200)
+        assert limiter.current_rate() >= previous
+        previous = limiter.current_rate()
+    assert previous > INITIAL_RPS
+    for _ in range(5000):
+        limiter.report(404)  # 404 тоже «цель отвечает»
+    assert limiter.current_rate() == 8.0
+
+
+def test_growth_is_about_one_increase_step_per_second_of_traffic() -> None:
+    limiter = adaptive_limiter(FakeTime())
+    for _ in range(int(INITIAL_RPS)):  # за секунду при темпе ~5 приходит ~5 ответов
+        limiter.report(200)
+    assert limiter.aimd_rate == pytest.approx(INITIAL_RPS + 0.5, abs=0.05)
+
+
+@pytest.mark.parametrize("status", [429, 500, 503, None])
+def test_overload_halves_the_rate(status: int | None) -> None:
+    limiter = adaptive_limiter(FakeTime())
+    limiter.report(status)
+    assert limiter.aimd_rate == INITIAL_RPS / 2
+
+
+def test_a_burst_of_errors_halves_only_once_per_cooldown() -> None:
+    fake = FakeTime()
+    limiter = adaptive_limiter(fake)
+    for _ in range(10):
+        limiter.report(429)
+    assert limiter.aimd_rate == INITIAL_RPS / 2
+    fake.now += DECREASE_COOLDOWN_S
+    limiter.report(503)
+    assert limiter.aimd_rate == INITIAL_RPS / 4
+
+
+def test_the_rate_never_falls_below_the_floor() -> None:
+    fake = FakeTime()
+    limiter = adaptive_limiter(fake)
+    for _ in range(30):
+        fake.now += DECREASE_COOLDOWN_S
+        limiter.report(429)
+    assert limiter.aimd_rate == AIMD_MIN_RPS
+
+
+def test_forbidden_and_other_client_errors_do_not_slow_the_rate_down() -> None:
+    limiter = adaptive_limiter(FakeTime())
+    for status in (401, 403, 404, 410):
+        limiter.report(status)
+    assert limiter.aimd_rate > INITIAL_RPS
+
+
+def test_the_quota_still_caps_the_rate_below_aimd() -> None:
+    limiter = adaptive_limiter(FakeTime(), quota=2.0)
+    assert limiter.current_rate() == 2.0
+
+
+def test_without_adaptive_mode_reports_change_nothing() -> None:
+    limiter = RateLimiter(lambda: 30.0)
+    limiter.report(429)
+    limiter.report(200)
+    assert limiter.current_rate() == 30.0
