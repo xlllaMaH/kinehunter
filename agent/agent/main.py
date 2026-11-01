@@ -11,6 +11,7 @@ from pydantic import ValidationError
 from shared.config import HARD_MAX_RPS, rps_ceiling
 
 from agent.blockproc import BlockContext
+from agent.breaker import Breaker
 from agent.client import CoordinatorClient
 from agent.config import AgentSettings, load_settings
 from agent.downloader import DownloadContext
@@ -92,7 +93,12 @@ async def serve(
             ceiling=ceiling,
             adaptive=ceiling < HARD_MAX_RPS,  # AIMD только для настоящего сайта, не для мока
         )
-        target = TargetClient(target_http or make_http_client(), limiter=limiter)
+        target = TargetClient(
+            target_http or make_http_client(),
+            limiter=limiter,
+            # аварийный стоп только для настоящего сайта: на моке 403 обычное дело
+            breaker=Breaker(stop) if ceiling < HARD_MAX_RPS else None,
+        )
         queue = DownloadQueue(settings.download_queue_limit)
         ctx = BlockContext(
             client=client,
