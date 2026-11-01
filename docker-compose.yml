@@ -96,6 +96,7 @@ services:
       # (см. .env.example); потолок 50 RPS для не-мока зашит в код (shared.config.rps_ceiling).
       TARGET_BASE_URL: ${TARGET_BASE_URL:-http://mock:8001}
       ALLOWED_TARGET_HOSTS: ${ALLOWED_TARGET_HOSTS:-mock}
+      DOWNLOAD_MAX_HEIGHT: ${DOWNLOAD_MAX_HEIGHT:-1080}
     volumes:
       - agent-data:/data
     depends_on:
