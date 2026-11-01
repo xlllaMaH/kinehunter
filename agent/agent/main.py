@@ -12,6 +12,9 @@ from pydantic import ValidationError
 from agent.blockproc import BlockContext
 from agent.client import CoordinatorClient
 from agent.config import AgentSettings, load_settings
+from agent.downloader import DownloadContext
+from agent.downloadloop import active_downloads, download_loop
+from agent.downloadq import DownloadQueue
 from agent.heartbeat import AgentState, heartbeat_loop
 from agent.ratelimit import RateLimiter
 from agent.registration import RegistrationRefusedError, register
@@ -82,12 +85,21 @@ async def serve(
 
         limiter = RateLimiter(lambda: state.rps_quota)
         target = TargetClient(target_http or make_http_client(), limiter=limiter)
+        queue = DownloadQueue(settings.download_queue_limit)
         ctx = BlockContext(
             client=client,
             target=target,
             limiter=limiter,
             state=state,
             base_url=settings.target_base_url,
+            stop=stop,
+            downloads=queue,
+        )
+        download_ctx = DownloadContext(
+            client=client,
+            target=target,
+            limiter=limiter,
+            storage=settings.storage_path,
             stop=stop,
         )
         refused: RegistrationRefusedError | None = None
@@ -99,10 +111,13 @@ async def serve(
                         state,
                         stop,
                         resources=collector.snapshot_async,
+                        downloads=lambda: active_downloads(download_ctx),
                         reregister=reregister,
                     )
                 )
                 group.create_task(work_loop(client, ctx, state, stop))
+                for _ in range(settings.download_workers):
+                    group.create_task(download_loop(download_ctx, queue))
         except* RegistrationRefusedError as group_error:
             refused = group_error.exceptions[0]  # type: ignore[assignment]
         finally:

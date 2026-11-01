@@ -18,6 +18,8 @@ class AgentSettings(BaseSettings):
     storage_path: Path
     enrollment_key: SecretStr = Field(validation_alias="AGENT_ENROLLMENT_KEY")
     target_base_url: str = "http://mock:8001"
+    download_workers: int = Field(default=2, gt=0, le=64)
+    download_queue_limit: int = Field(default=200, gt=0, le=100_000)
     log_level: str = "INFO"
 
     @field_validator("worker_name")

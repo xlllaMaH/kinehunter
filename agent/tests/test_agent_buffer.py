@@ -103,6 +103,25 @@ async def test_flush_sends_the_results_with_the_boundary_and_clears_the_buffer()
     assert buf.pending == 0
 
 
+async def test_item_ids_from_the_answer_go_to_the_callback_after_each_delivered_batch() -> None:
+    class Answering(FakeClient):
+        async def progress(
+            self, chunk_id: int, results: list[ItemResult], next_id: int
+        ) -> ProgressResponse:
+            await super().progress(chunk_id, results, next_id)
+            return ProgressResponse(item_ids={r.external_id: r.external_id + 1000 for r in results})
+
+    seen: list[tuple[list[int], dict[int, int]]] = []
+
+    async def on_found(batch: list[ItemResult], item_ids: dict[int, int]) -> None:
+        seen.append(([r.external_id for r in batch], item_ids))
+
+    buf = buffer_for(Answering(), on_found=on_found)
+    buf.add(result(0, ItemStatus.FOUND))
+    await buf.flush()
+    assert seen == [([0], {0: 1000})]
+
+
 async def test_flush_with_nothing_new_sends_nothing() -> None:
     client = FakeClient()
     buf = buffer_for(client)

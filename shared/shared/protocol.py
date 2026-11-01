@@ -182,6 +182,7 @@ class ProgressRequest(AgentRequest):
 class ProgressResponse(ProtocolModel):
     ok: bool = True
     lease_until: AwareDatetime | None = None
+    item_ids: dict[int, int] = Field(default_factory=dict)
 
 
 class DownloadClaimRequest(AgentRequest):

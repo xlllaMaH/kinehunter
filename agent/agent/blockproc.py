@@ -26,6 +26,7 @@ from shared.statuses import ItemStatus
 from agent.buffer import FLUSH_COUNT, FLUSH_SECONDS, ChunkLostError, ResultBuffer
 from agent.checker import Verdict, classify_manifest, give_up
 from agent.client import CoordinatorClient, CoordinatorError, TransientError, UnauthorizedError
+from agent.downloadq import DownloadJob, DownloadQueue
 from agent.extractor import extract_page
 from agent.heartbeat import AgentState
 from agent.ratelimit import RateLimiter
@@ -60,6 +61,7 @@ class BlockContext:
     max_attempts: int = MAX_ATTEMPTS
     flush_count: int = FLUSH_COUNT
     flush_seconds: float = FLUSH_SECONDS
+    downloads: DownloadQueue | None = None
 
     def backoff(self, attempt: int) -> float:
         base = min(BACKOFF_MAX_S, BACKOFF_BASE_S * 2**attempt)
@@ -163,6 +165,20 @@ async def _run_checks(
     return None
 
 
+async def _queue_found(
+    ctx: BlockContext, results: list[ItemResult], item_ids: dict[int, int]
+) -> None:
+    """Найденные видео пачки встают в очередь загрузки (ждёт, если она полна)."""
+    if ctx.downloads is None:
+        return
+    for result in results:
+        item_id = item_ids.get(result.external_id)
+        if result.status is ItemStatus.FOUND and item_id is not None and result.file_url:
+            await ctx.downloads.put(
+                DownloadJob(item_id, result.external_id, result.file_url, result.title)
+            )
+
+
 async def process_block(ctx: BlockContext, chunk: ChunkLease) -> BlockOutcome:
     buffer = ResultBuffer(
         ctx.client,
@@ -171,6 +187,7 @@ async def process_block(ctx: BlockContext, chunk: ChunkLease) -> BlockOutcome:
         next_id=chunk.next_id,
         flush_count=ctx.flush_count,
         flush_seconds=ctx.flush_seconds,
+        on_found=lambda results, item_ids: _queue_found(ctx, results, item_ids),
     )
     finished = asyncio.Event()
     early: BlockOutcome | None = None
