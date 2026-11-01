@@ -9,12 +9,16 @@ from contextlib import suppress
 import httpx
 from pydantic import ValidationError
 
+from agent.blockproc import BlockContext
 from agent.client import CoordinatorClient
 from agent.config import AgentSettings, load_settings
 from agent.heartbeat import AgentState, heartbeat_loop
+from agent.ratelimit import RateLimiter
 from agent.registration import RegistrationRefusedError, register
 from agent.resources import ResourceCollector
 from agent.runtime import until_stopped
+from agent.target import TargetClient, make_http_client
+from agent.worker import work_loop
 
 logger = logging.getLogger("agent")
 
@@ -40,11 +44,16 @@ def install_stop_handlers(stop: asyncio.Event) -> None:
 
 
 async def serve(
-    settings: AgentSettings, stop: asyncio.Event, *, http: httpx.AsyncClient | None = None
+    settings: AgentSettings,
+    stop: asyncio.Event,
+    *,
+    http: httpx.AsyncClient | None = None,
+    target_http: httpx.AsyncClient | None = None,
 ) -> None:
-    """Работа агента до сигнала остановки. Циклы heartbeat и блоков добавятся здесь.
+    """Работа агента до сигнала остановки: регистрация, затем параллельно heartbeat и блоки.
 
-    `http` позволяет подставить клиент (в тестах без сети); по умолчанию создаётся свой.
+    `http` (координатор) и `target_http` (цель) позволяют подставить клиентов, например в тестах
+    без сети; по умолчанию создаются свои.
     """
     logger.info(
         "agent %s started: coordinator=%s target=%s threads=%d",
@@ -71,16 +80,36 @@ async def serve(
         async def reregister() -> object:
             return await register(client, settings, stop, resources=collector.snapshot_async)
 
-        await until_stopped(
-            heartbeat_loop(
-                client,
-                state,
-                stop,
-                resources=collector.snapshot_async,
-                reregister=reregister,
-            ),
-            stop,
+        limiter = RateLimiter(lambda: state.rps_quota)
+        target = TargetClient(target_http or make_http_client(), limiter=limiter)
+        ctx = BlockContext(
+            client=client,
+            target=target,
+            limiter=limiter,
+            state=state,
+            base_url=settings.target_base_url,
+            stop=stop,
         )
+        refused: RegistrationRefusedError | None = None
+        try:
+            async with asyncio.TaskGroup() as group:
+                group.create_task(
+                    heartbeat_loop(
+                        client,
+                        state,
+                        stop,
+                        resources=collector.snapshot_async,
+                        reregister=reregister,
+                    )
+                )
+                group.create_task(work_loop(client, ctx, state, stop))
+        except* RegistrationRefusedError as group_error:
+            refused = group_error.exceptions[0]  # type: ignore[assignment]
+        finally:
+            if target_http is None:
+                await target.aclose()
+        if refused is not None:
+            raise refused
     finally:
         if owns_http:
             await http.aclose()
