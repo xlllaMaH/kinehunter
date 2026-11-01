@@ -13,7 +13,7 @@
 import asyncio
 import contextlib
 import logging
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 
 from shared.protocol import ItemResult
 
@@ -24,6 +24,8 @@ logger = logging.getLogger("agent.buffer")
 FLUSH_COUNT = 100
 FLUSH_SECONDS = 5.0
 MAX_PER_CALL = 500  # столько результатов принимает один progress
+
+FoundCallback = Callable[[list[ItemResult], dict[int, int]], Awaitable[None]]
 
 
 class ChunkLostError(Exception):
@@ -40,10 +42,12 @@ class ResultBuffer:
         next_id: int,
         flush_count: int = FLUSH_COUNT,
         flush_seconds: float = FLUSH_SECONDS,
-        on_item_ids: Callable[[dict[int, int]], None] | None = None,
+        on_found: FoundCallback | None = None,
     ) -> None:
         self._client = client
-        self._on_item_ids = on_item_ids  # получает external_id -> item_id найденных видео
+        # Вызывается после доставленной пачки: сами результаты и external_id -> item_id найденных.
+        # Ожидание внутри колбэка (полная очередь загрузки) притормаживает и отправку результатов.
+        self._on_found = on_found
         self._chunk_id = chunk_id
         self._end = end
         self._flush_count = flush_count
@@ -94,8 +98,8 @@ class ResultBuffer:
             try:
                 for batch in batches:
                     response = await self._client.progress(self._chunk_id, batch, pointer)
-                    if self._on_item_ids is not None and response.item_ids:
-                        self._on_item_ids(response.item_ids)
+                    if self._on_found is not None and response.item_ids:
+                        await self._on_found(batch, response.item_ids)
                     for result in batch:
                         # результат, обновлённый за время отправки, остаётся в буфере
                         if self._pending.get(result.external_id) is result:
