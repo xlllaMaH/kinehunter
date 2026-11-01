@@ -1,10 +1,12 @@
 import pytest
 from shared.config import (
     HARD_MAX_RPS,
+    REAL_HOST_MAX_RPS,
     TargetNotAllowedError,
     check_target_url,
     clamp_rps,
     get_allowed_hosts,
+    rps_ceiling,
 )
 
 
@@ -52,6 +54,19 @@ def test_extra_host_from_env_is_allowed() -> None:
 def test_clamp_rps_limits_to_hard_cap() -> None:
     assert clamp_rps(5.0) == 5.0
     assert clamp_rps(HARD_MAX_RPS * 10) == HARD_MAX_RPS
+
+
+def test_the_ceiling_is_lower_for_any_host_except_the_mock() -> None:
+    assert rps_ceiling("http://mock:8001/1/master.m3u8") == HARD_MAX_RPS
+    assert rps_ceiling("https://kinescope.io/123") == REAL_HOST_MAX_RPS == 50.0
+    assert rps_ceiling("https://MOCK.evil.example/") == REAL_HOST_MAX_RPS
+    assert rps_ceiling("not a url") == REAL_HOST_MAX_RPS  # непонятная цель получает строгий потолок
+
+
+def test_clamp_rps_never_exceeds_the_ceiling_it_is_given_or_the_hard_one() -> None:
+    assert clamp_rps(500.0, REAL_HOST_MAX_RPS) == REAL_HOST_MAX_RPS
+    assert clamp_rps(10.0, REAL_HOST_MAX_RPS) == 10.0
+    assert clamp_rps(500.0, HARD_MAX_RPS * 10) == HARD_MAX_RPS  # потолок из аргумента не поднимает
 
 
 def test_clamp_rps_rejects_non_positive() -> None:

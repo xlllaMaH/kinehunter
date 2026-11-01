@@ -24,11 +24,15 @@ class RateLimiter:
         self,
         rate: Callable[[], float | None],
         *,
+        ceiling: float = HARD_MAX_RPS,
         burst_seconds: float = 1.0,
         clock: Callable[[], float] = time.monotonic,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
     ) -> None:
         self._rate = rate
+        self._ceiling = (
+            ceiling  # для настоящего сайта ниже, чем для мока (shared.config.rps_ceiling)
+        )
         self._burst_seconds = burst_seconds
         self._clock = clock
         self._sleep = sleep
@@ -41,7 +45,7 @@ class RateLimiter:
         """Действующая скорость: квота координатора в пределах [MIN_RPS, HARD_MAX_RPS]."""
         quota = self._rate()
         value = INITIAL_RPS if quota is None or quota != quota else quota  # NaN тоже «неизвестно»
-        return clamp_rps(max(value, MIN_RPS))
+        return clamp_rps(max(value, MIN_RPS), self._ceiling)
 
     def pause_for(self, seconds: float) -> None:
         """Не выдавать токены `seconds` секунд (сервер попросил подождать)."""

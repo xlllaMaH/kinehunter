@@ -12,6 +12,9 @@ DEFAULT_ALLOWED_TARGET_HOSTS: frozenset[str] = frozenset({"mock"})
 
 # Суммарный потолок запросов в секунду на цель. Только правка кода и ревью.
 HARD_MAX_RPS = 100.0
+# Потолок для любого хоста, кроме мока (настоящий сайт): ниже, чем для мока.
+REAL_HOST_MAX_RPS = 50.0
+MOCK_HOST = "mock"
 
 _ALLOWED_SCHEMES = frozenset({"http", "https"})
 
@@ -38,8 +41,14 @@ def check_target_url(url: str, env: Mapping[str, str] | None = None) -> None:
         raise TargetNotAllowedError(f"host {host!r} is not in {ALLOWED_TARGET_HOSTS_ENV}")
 
 
-def clamp_rps(requested: float) -> float:
-    """Ограничивает запрошенный RPS потолком HARD_MAX_RPS."""
+def rps_ceiling(url: str) -> float:
+    """Потолок RPS для цели: мок получает HARD_MAX_RPS, любой другой хост REAL_HOST_MAX_RPS."""
+    host = (urlsplit(url).hostname or "").lower()
+    return HARD_MAX_RPS if host == MOCK_HOST else min(HARD_MAX_RPS, REAL_HOST_MAX_RPS)
+
+
+def clamp_rps(requested: float, ceiling: float = HARD_MAX_RPS) -> float:
+    """Ограничивает запрошенный RPS потолком (не выше HARD_MAX_RPS, что бы ни передали)."""
     if requested <= 0:
         raise ValueError("rps must be positive")
-    return min(requested, HARD_MAX_RPS)
+    return min(requested, ceiling, HARD_MAX_RPS)

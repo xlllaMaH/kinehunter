@@ -2,6 +2,7 @@ import asyncio
 
 import pytest
 from agent.ratelimit import HARD_MAX_RPS, INITIAL_RPS, MIN_RPS, RateLimiter
+from shared.config import rps_ceiling
 
 
 class FakeTime:
@@ -94,6 +95,14 @@ async def test_a_new_quota_applies_at_once() -> None:
 async def test_an_unknown_quota_means_the_cautious_start_rate() -> None:
     limiter = limiter_for(None, FakeTime())
     assert limiter.current_rate() == INITIAL_RPS
+
+
+async def test_the_ceiling_of_a_real_host_is_lower_than_the_mock_one() -> None:
+    limiter = RateLimiter(lambda: 1e6, ceiling=rps_ceiling("https://kinescope.io/"))
+    assert limiter.current_rate() == 50.0
+    assert RateLimiter(lambda: 30.0, ceiling=50.0).current_rate() == 30.0
+    # ни одна настройка потолка не поднимает выше зашитого в код
+    assert RateLimiter(lambda: 1e6, ceiling=1e6).current_rate() == HARD_MAX_RPS
 
 
 async def test_no_quota_can_exceed_the_hard_ceiling() -> None:

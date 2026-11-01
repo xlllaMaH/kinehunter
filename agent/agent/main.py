@@ -8,6 +8,7 @@ from contextlib import suppress
 
 import httpx
 from pydantic import ValidationError
+from shared.config import rps_ceiling
 
 from agent.blockproc import BlockContext
 from agent.client import CoordinatorClient
@@ -85,7 +86,9 @@ async def serve(
         async def reregister() -> object:
             return await register(client, settings, stop, resources=collector.snapshot_async)
 
-        limiter = RateLimiter(lambda: state.rps_quota)
+        limiter = RateLimiter(
+            lambda: state.rps_quota, ceiling=rps_ceiling(settings.target_base_url)
+        )
         target = TargetClient(target_http or make_http_client(), limiter=limiter)
         queue = DownloadQueue(settings.download_queue_limit)
         ctx = BlockContext(
