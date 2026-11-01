@@ -197,6 +197,8 @@ class ProgressRequest(AgentRequest):
 class ProgressResponse(ProtocolModel):
     ok: bool = True
     lease_until: AwareDatetime | None = None  # аренда продлена вместе с прогрессом
+    # external_id -> item_id для результатов `found` из пачки: по item_id агент просит скачивание
+    item_ids: dict[int, int] = Field(default_factory=dict)
 
 
 # --- downloads ------------------------------------------------------------------------------

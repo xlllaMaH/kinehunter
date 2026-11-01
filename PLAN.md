@@ -199,7 +199,7 @@ video-discovery/
 | `POST /api/workers/register` | один раз при старте | имя, версия, threads, ресурсы | `worker_id`, токен, интервал heartbeat |
 | `POST /api/workers/{id}/heartbeat` | каждые 5 с | ресурсы, текущие загрузки | квота RPS, threads, команды: pause / cancel |
 | `POST /api/workers/{id}/lease` | когда свободен | — | `{chunk_id, start, end, next_id, lease_until}` или «подожди N с» |
-| `POST /api/workers/{id}/progress` | каждые 100 id или 5 с | пачка результатов + `next_id` | ok, или 409 если блок уже отдан другому |
+| `POST /api/workers/{id}/progress` | каждые 100 id или 5 с | пачка результатов + `next_id` | ok и `item_ids` (`external_id` → `item_id` найденных), или 409 если блок уже отдан другому |
 | `POST /api/workers/{id}/downloads/claim` | перед скачиванием | `item_id` | разрешение или «уже качает другой» |
 | `POST /api/workers/{id}/downloads/done` | файл проверен | путь, размер, sha256 | ok |
 | `POST /api/workers/{id}/complete` | блок закончен | `chunk_id` | ok |

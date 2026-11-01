@@ -13,6 +13,7 @@
 import asyncio
 import contextlib
 import logging
+from collections.abc import Callable
 
 from shared.protocol import ItemResult
 
@@ -39,8 +40,10 @@ class ResultBuffer:
         next_id: int,
         flush_count: int = FLUSH_COUNT,
         flush_seconds: float = FLUSH_SECONDS,
+        on_item_ids: Callable[[dict[int, int]], None] | None = None,
     ) -> None:
         self._client = client
+        self._on_item_ids = on_item_ids  # получает external_id -> item_id найденных видео
         self._chunk_id = chunk_id
         self._end = end
         self._flush_count = flush_count
@@ -90,7 +93,9 @@ class ResultBuffer:
             pointer = self._pointer
             try:
                 for batch in batches:
-                    await self._client.progress(self._chunk_id, batch, pointer)
+                    response = await self._client.progress(self._chunk_id, batch, pointer)
+                    if self._on_item_ids is not None and response.item_ids:
+                        self._on_item_ids(response.item_ids)
                     for result in batch:
                         # результат, обновлённый за время отправки, остаётся в буфере
                         if self._pending.get(result.external_id) is result:
