@@ -1,0 +1,173 @@
+import asyncio
+
+import pytest
+from agent.ratelimit import HARD_MAX_RPS, INITIAL_RPS, MIN_RPS, RateLimiter
+
+
+class FakeTime:
+    """Время без ожидания: sleep двигает часы, а не засыпает по-настоящему."""
+
+    def __init__(self) -> None:
+        self.now = 1000.0
+        self.sleeps: list[float] = []
+
+    def clock(self) -> float:
+        return self.now
+
+    async def sleep(self, seconds: float) -> None:
+        self.sleeps.append(seconds)
+        self.now += seconds
+        await asyncio.sleep(0)
+
+
+def limiter_for(
+    rate: float | None,
+    fake: FakeTime,
+    burst_seconds: float = 1.0,
+    box: list[float | None] | None = None,
+) -> RateLimiter:
+    source = box if box is not None else [rate]
+    return RateLimiter(
+        lambda: source[0], burst_seconds=burst_seconds, clock=fake.clock, sleep=fake.sleep
+    )
+
+
+async def spend(limiter: RateLimiter, count: int) -> None:
+    for _ in range(count):
+        await limiter.acquire()
+
+
+# --- скорость -------------------------------------------------------------------------------
+
+
+async def test_requests_are_spaced_by_the_rate() -> None:
+    fake = FakeTime()
+    limiter = limiter_for(10.0, fake)
+    started = fake.now
+    await spend(limiter, 30)
+    # 10 запросов в секунду, бакет на секунду вперёд: 30 запросов занимают около 2 секунд
+    assert 1.9 <= fake.now - started <= 2.1
+
+
+async def test_the_first_requests_use_the_full_bucket_without_waiting() -> None:
+    fake = FakeTime()
+    limiter = limiter_for(8.0, fake)
+    await spend(limiter, 8)
+    assert fake.sleeps == []  # запас на секунду работы
+    await limiter.acquire()
+    assert len(fake.sleeps) == 1  # девятый ждёт
+
+
+async def test_a_slow_rate_waits_the_gap_between_requests() -> None:
+    fake = FakeTime()
+    limiter = limiter_for(0.5, fake)  # один запрос в 2 секунды
+    await limiter.acquire()
+    await limiter.acquire()
+    assert fake.sleeps == [pytest.approx(2.0)]
+
+
+async def test_idle_time_refills_the_bucket_only_up_to_its_capacity() -> None:
+    fake = FakeTime()
+    limiter = limiter_for(5.0, fake)
+    await spend(limiter, 5)
+    fake.now += 3600  # час простоя
+    await spend(limiter, 5)
+    assert fake.sleeps == []  # пять из бакета
+    await limiter.acquire()
+    assert fake.sleeps  # но не больше: шестой уже ждёт
+
+
+# --- изменение и пределы скорости -----------------------------------------------------------
+
+
+async def test_a_new_quota_applies_at_once() -> None:
+    fake = FakeTime()
+    box: list[float | None] = [2.0]
+    limiter = limiter_for(None, fake, box=box)
+    await spend(limiter, 2)
+    started = fake.now
+    box[0] = 20.0
+    await spend(limiter, 20)
+    assert fake.now - started < 1.2  # 20 запросов уже на скорости 20, а не 2
+
+
+async def test_an_unknown_quota_means_the_cautious_start_rate() -> None:
+    limiter = limiter_for(None, FakeTime())
+    assert limiter.current_rate() == INITIAL_RPS
+
+
+async def test_no_quota_can_exceed_the_hard_ceiling() -> None:
+    for quota in (HARD_MAX_RPS + 1, 1000.0, 1e9, float("inf")):
+        assert limiter_for(quota, FakeTime()).current_rate() == HARD_MAX_RPS
+
+
+@pytest.mark.parametrize("quota", [0.0, -5.0, 0.0001])
+async def test_a_tiny_or_broken_quota_does_not_freeze_the_agent(quota: float) -> None:
+    assert limiter_for(quota, FakeTime()).current_rate() == MIN_RPS
+
+
+async def test_a_nan_quota_is_treated_as_unknown() -> None:
+    assert limiter_for(float("nan"), FakeTime()).current_rate() == INITIAL_RPS
+
+
+# --- пауза ----------------------------------------------------------------------------------
+
+
+async def test_pause_for_blocks_everything_for_that_long() -> None:
+    fake = FakeTime()
+    limiter = limiter_for(100.0, fake)
+    limiter.pause_for(7.0)
+    started = fake.now
+    await limiter.acquire()
+    assert fake.now - started >= 7.0
+
+
+async def test_the_longest_pause_wins_and_a_zero_pause_does_nothing() -> None:
+    fake = FakeTime()
+    limiter = limiter_for(100.0, fake)
+    limiter.pause_for(10.0)
+    limiter.pause_for(2.0)
+    limiter.pause_for(0.0)
+    limiter.pause_for(-5.0)
+    started = fake.now
+    await limiter.acquire()
+    assert 10.0 <= fake.now - started < 10.1
+
+
+# --- очередь и отмена -----------------------------------------------------------------------
+
+
+async def test_waiters_are_served_in_arrival_order() -> None:
+    fake = FakeTime()
+    limiter = limiter_for(1.0, fake)
+    await limiter.acquire()  # бакет пуст
+    order: list[int] = []
+
+    async def worker(index: int) -> None:
+        await limiter.acquire()
+        order.append(index)
+
+    tasks = [asyncio.create_task(worker(i)) for i in range(5)]
+    await asyncio.gather(*tasks)
+    assert order == [0, 1, 2, 3, 4]
+
+
+async def test_a_cancelled_waiter_does_not_break_the_others() -> None:
+    limiter = RateLimiter(lambda: 2.0)  # настоящие часы: ждать по полсекунды
+    await spend(limiter, 2)
+    waiting = asyncio.create_task(limiter.acquire())
+    await asyncio.sleep(0.05)
+    waiting.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await waiting
+    await asyncio.wait_for(limiter.acquire(), timeout=2)  # лимитер жив и не заблокирован
+
+
+async def test_real_time_rate_is_close_to_the_quota() -> None:
+    import time
+
+    limiter = RateLimiter(lambda: 40.0, burst_seconds=0.1)
+    started = time.monotonic()
+    await spend(limiter, 20)
+    elapsed = time.monotonic() - started
+    assert 0.3 <= elapsed <= 1.2  # около 20/40 = 0,5 с за вычетом стартового запаса
