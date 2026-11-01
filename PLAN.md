@@ -424,7 +424,7 @@ SIGTERM: перестать брать новое, отправить после
 **Проверка id**
 
 - [ ] **4.06** Рабочий цикл: lease → обработка → complete
-- [ ] **4.07** Обработка блока: `asyncio.Semaphore(threads)` + `TaskGroup` от `next_id` до `end`
+- [x] **4.07** Обработка блока: `asyncio.Semaphore(threads)` + `TaskGroup` от `next_id` до `end`
 - [x] **4.07a** `ratelimit.py`: токен-бакет со скоростью из heartbeat, потолок `HARD_MAX_RPS` из кода, пауза по `Retry-After`
 - [x] **4.08** HTTP-клиент к цели с проверкой `ALLOWED_TARGET_HOSTS` и тайм-аутом
 - [x] **4.09** `checker.py`: статус ответа на `/{id}/master.m3u8` → статус item (200 найден, 404 не найден, 401/403 forbidden без повторов, 429 и 5xx повтор с паузой)
