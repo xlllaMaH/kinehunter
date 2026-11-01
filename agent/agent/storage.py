@@ -13,6 +13,8 @@ DIR_BUCKET = 1_000_000  # столько id в одном каталоге ве�
 VIDEO_NAME = "video.mp4"
 PART_NAME = "video.mp4.part"
 METADATA_NAME = "metadata.json"
+VIDEO_TRACK_NAME = "video.track.part"
+AUDIO_TRACK_NAME = "audio.track.part"
 
 
 class StoragePathError(Exception):
@@ -25,6 +27,8 @@ class ItemPaths:
     video: Path
     part: Path
     metadata: Path
+    video_track: Path  # временная дорожка видео перед склейкой со звуком
+    audio_track: Path
     relative_video: str  # путь для координатора: от корня хранилища, через `/`
 
 
@@ -41,15 +45,19 @@ def item_paths(root: Path, external_id: int) -> ItemPaths:
         video=directory / VIDEO_NAME,
         part=directory / PART_NAME,
         metadata=directory / METADATA_NAME,
+        video_track=directory / VIDEO_TRACK_NAME,
+        audio_track=directory / AUDIO_TRACK_NAME,
         relative_video=directory.joinpath(VIDEO_NAME).relative_to(base).as_posix(),
     )
 
 
 __all__ = [
     "DIR_BUCKET",
+    "AUDIO_TRACK_NAME",
     "METADATA_NAME",
     "PART_NAME",
     "VIDEO_NAME",
+    "VIDEO_TRACK_NAME",
     "ItemPaths",
     "StoragePathError",
     "item_paths",

@@ -92,7 +92,7 @@ class TargetClient:
     async def aclose(self) -> None:
         await self._http.aclose()
 
-    async def _send(self, url: str) -> httpx.Response:
+    async def _send(self, url: str, headers: dict[str, str] | None = None) -> httpx.Response:
         """Один запрос без чтения тела: проверка хоста, аварийный стоп, токен лимитера, отправка."""
         check_target_url(url)  # TargetNotAllowedError: запрос не уходит
         if self._breaker is not None:
@@ -103,7 +103,7 @@ class TargetClient:
         if self._limiter is not None:
             await self._limiter.acquire()
         try:
-            request = self._http.build_request("GET", url)
+            request = self._http.build_request("GET", url, headers=headers)
             response = await self._http.send(request, stream=True)
         except httpx.TransportError as exc:
             self._report(None)
@@ -120,11 +120,13 @@ class TargetClient:
             self._breaker.record(status)
 
     @asynccontextmanager
-    async def stream(self, url: str) -> AsyncIterator[httpx.Response]:
+    async def stream(
+        self, url: str, headers: dict[str, str] | None = None
+    ) -> AsyncIterator[httpx.Response]:
         """Ответ с телом потоком, после редиректов. Тело читает вызывающий (сегменты)."""
         current = url
         for _ in range(MAX_REDIRECTS + 1):
-            response = await self._send(current)
+            response = await self._send(current, headers)
             location = response.headers.get("location")
             if response.status_code in REDIRECT_STATUSES and location:
                 await response.aclose()

@@ -24,6 +24,8 @@ class AgentSettings(BaseSettings):
     # Сколько видео качается одновременно и сколько найденных ждёт очереди на скачивание
     download_workers: int = Field(default=2, gt=0, le=64)
     download_queue_limit: int = Field(default=200, gt=0, le=100_000)
+    # Качество не выше этой высоты кадра (1080 = лучшее из того, что отдаёт сайт)
+    download_max_height: int = Field(default=1080, ge=144, le=4320)
     log_level: str = "INFO"
 
     @field_validator("worker_name")

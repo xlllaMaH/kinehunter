@@ -1,17 +1,20 @@
-"""Скачивание одного видео: HLS по сегментам в `video.mp4.part`, проверка, `os.replace`, `done`.
+"""Скачивание одного видео: HLS в `video.mp4.part`, проверка, `os.replace`, `done`.
 
 Порядок для одной задачи:
 1. `claim`: разрешение координатора (если файл качает другой агент или уже скачан, мы не качаем);
-2. мастер-плейлист → лучший вариант → медиаплейлист → сегменты по порядку, каждый через клиент
-   цели (хост проверяется, лимитер действует), байты пишутся в `.part`, sha256 считается потоком;
-3. проверка: размер на диске равен записанному, sha256 перечитанного файла равен потоковому;
+2. мастер-плейлист → лучший вариант (не выше `max_height`) → медиаплейлисты видео и звука →
+   запросы за кусками через клиент цели (хост проверяется, лимитер действует);
+   - одна дорожка (мок): байты пишутся прямо в `.part`, sha256 считается потоком;
+   - видео и звук раздельно (настоящий сайт): две дорожки во временные файлы, затем локальная
+     склейка ffmpeg `-c copy` в `.part`, sha256 считается от готового файла;
+3. проверка: размер на диске равен записанному, sha256 перечитанного файла равен посчитанному;
 4. `os.replace` в `video.mp4`, затем `metadata.json` (тоже атомарно);
 5. `done` с путём от корня хранилища, размером и sha256.
 
-Временные сбои сегмента (429, 5xx, обрыв) повторяются с паузой, остальные статусы (в том числе
-401 и 403, которые мы не обходим) прекращают загрузку. Недокачанный `.part` удаляется. Если файл
+Временные сбои (429, 5xx, обрыв, недобор байт) повторяются с паузой, остальные статусы (в том
+числе 401 и 403, которые мы не обходим) прекращают загрузку. Недокачанное удаляется. Если файл
 и метаданные уже лежат на диске (агент упал между `os.replace` и `done`), качать заново не нужно:
-после проверки сразу отправляется `done`.
+после проверки сразу отправляется `done`. Зашифрованные потоки отвергаются разбором плейлиста.
 """
 
 import asyncio
@@ -32,7 +35,16 @@ import httpx
 from agent.checker import parse_retry_after
 from agent.client import CoordinatorClient, CoordinatorError, TransientError, UnauthorizedError
 from agent.downloadq import DownloadJob
-from agent.hls import PlaylistError, best_variant, parse_master, parse_media
+from agent.hls import (
+    DEFAULT_BLOCK_BYTES,
+    Fetch,
+    PlaylistError,
+    best_variant,
+    choose_audio,
+    parse_master_full,
+    parse_media_playlist,
+    plan_fetches,
+)
 from agent.ratelimit import RateLimiter
 from agent.registration import wait_or_stop
 from agent.storage import ItemPaths, StoragePathError, item_paths
@@ -50,6 +62,10 @@ MAX_ATTEMPTS = 4
 BACKOFF_BASE_S = 0.5
 BACKOFF_MAX_S = 30.0
 HASH_CHUNK = 1024 * 1024
+DEFAULT_MAX_HEIGHT = 1080
+MUX_TIMEOUT_S = 1800.0
+
+Mux = Callable[[Path, Path, Path], Awaitable[None]]
 
 
 class DownloadOutcome(StrEnum):
@@ -68,6 +84,32 @@ class _StoppedError(Exception):
     pass
 
 
+async def ffmpeg_mux(video: Path, audio: Path, out: Path) -> None:
+    """Склейка видео и звука без перекодирования: `ffmpeg -c copy`."""
+    command = [
+        *("ffmpeg", "-nostdin", "-y", "-loglevel", "error"),
+        *("-i", str(video), "-i", str(audio)),
+        *("-map", "0:v:0", "-map", "1:a:0", "-c", "copy"),
+        *("-fflags", "+bitexact", "-movflags", "+faststart", "-f", "mp4", str(out)),
+    ]
+    try:
+        process = await asyncio.create_subprocess_exec(
+            *command, stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.PIPE
+        )
+    except FileNotFoundError as exc:
+        raise DownloadFailedError("ffmpeg is not installed") from exc
+    try:
+        _, stderr = await asyncio.wait_for(process.communicate(), timeout=MUX_TIMEOUT_S)
+    except BaseException:  # таймаут или отмена: процесс не должен остаться висеть
+        with suppress(ProcessLookupError):
+            process.kill()
+        await process.wait()
+        raise
+    if process.returncode != 0:
+        tail = stderr.decode("utf-8", errors="replace").strip()[-300:]
+        raise DownloadFailedError(f"ffmpeg failed (exit {process.returncode}): {tail}")
+
+
 @dataclass
 class DownloadContext:
     client: CoordinatorClient
@@ -78,6 +120,9 @@ class DownloadContext:
     pause: Callable[[asyncio.Event, float], Awaitable[bool]] = wait_or_stop
     rng: random.Random = field(default_factory=random.Random)
     max_attempts: int = MAX_ATTEMPTS
+    max_height: int | None = DEFAULT_MAX_HEIGHT  # качество не выше этой высоты кадра
+    block_bytes: int = DEFAULT_BLOCK_BYTES  # размер одного запроса за диапазоном
+    mux: Mux = ffmpeg_mux
     # item_id -> скачано байт: heartbeat сообщает это координатору
     progress: dict[int, int] = field(default_factory=dict)
 
@@ -126,31 +171,40 @@ async def _get_playlist(ctx: DownloadContext, url: str) -> tuple[str, str]:
     raise AssertionError("unreachable")
 
 
-async def _write_segment(
-    ctx: DownloadContext, url: str, out: BinaryIO, digest: "hashlib._Hash", written: int
+async def _write_fetch(
+    ctx: DownloadContext, fetch: Fetch, out: BinaryIO, digest: "hashlib._Hash", written: int
 ) -> tuple[int, "hashlib._Hash"]:
-    """Один сегмент в файл с повторами: новая позиция и хеш, продолженный этим сегментом.
+    """Один запрос в файл с повторами: новая позиция и хеш, продолженный этим куском.
 
     Перед каждой попыткой файл усекается до `written`, а хеш берётся от копии: частично
-    пришедший сегмент не попадает ни в файл, ни в sha256.
+    пришедший кусок не попадает ни в файл, ни в sha256. Диапазон должен прийти диапазоном (206)
+    и полной длины; ответ 200 на запрос диапазона значит «сервер его не понял», тогда качать
+    нечем и повторять бессмысленно.
     """
+    headers = None if fetch.start is None else {"Range": f"bytes={fetch.start}-{fetch.end}"}
     for attempt in range(ctx.max_attempts):
         out.seek(written)
         out.truncate()
         retry_after: float | None = None
         try:
-            async with ctx.target.stream(url) as response:
-                if response.status_code == 200:
+            async with ctx.target.stream(fetch.url, headers) as response:
+                status = response.status_code
+                if status == (200 if headers is None else 206):
                     attempt_digest, position = digest.copy(), written
                     async for chunk in response.aiter_bytes():
                         out.write(chunk)
                         attempt_digest.update(chunk)
                         position += len(chunk)
-                    return position, attempt_digest
-                if response.status_code != 429 and response.status_code < 500:
-                    raise DownloadFailedError(f"segment: HTTP {response.status_code}")
-                error = f"HTTP {response.status_code}"
-                retry_after = parse_retry_after(response.headers.get("retry-after"))
+                    if fetch.expected is None or position - written == fetch.expected:
+                        return position, attempt_digest
+                    error = f"short read ({position - written} of {fetch.expected} bytes)"
+                elif headers is not None and status == 200:
+                    raise DownloadFailedError("the server ignored the range request")
+                elif status != 429 and status < 500:
+                    raise DownloadFailedError(f"segment: HTTP {status}")
+                else:
+                    error = f"HTTP {status}"
+                    retry_after = parse_retry_after(response.headers.get("retry-after"))
         except (TargetUnavailableError, httpx.TransportError, TooManyRedirectsError) as exc:
             error = type(exc).__name__
         if attempt + 1 == ctx.max_attempts:
@@ -159,25 +213,60 @@ async def _write_segment(
     raise AssertionError("unreachable")
 
 
-async def fetch_to_part(
-    ctx: DownloadContext, job: DownloadJob, part: Path, *, on_bytes: Callable[[int], None]
+async def _download_track(
+    ctx: DownloadContext,
+    playlist_url: str,
+    target: Path,
+    *,
+    done_before: int,
+    on_bytes: Callable[[int], None],
 ) -> FetchedFile:
-    """Мастер → лучший вариант → сегменты по порядку в `part`. Размер и sha256 считаются потоком."""
-    master_text, master_url = await _get_playlist(ctx, job.manifest_url)
+    """Дорожка по её медиаплейлисту в `target`. Размер и sha256 считаются потоком."""
+    text, final_url = await _get_playlist(ctx, playlist_url)
     try:
-        variant = best_variant(parse_master(master_text, master_url))
-        media_text, media_url = await _get_playlist(ctx, variant.url)
-        segments = parse_media(media_text, media_url)
+        fetches = plan_fetches(parse_media_playlist(text, final_url), ctx.block_bytes)
     except PlaylistError as exc:
         raise DownloadFailedError(f"playlist: {exc}") from exc
     digest, written = hashlib.sha256(), 0
-    with part.open("wb") as out:
-        for url in segments:
+    with target.open("wb") as out:
+        for fetch in fetches:
             if ctx.stop.is_set():
                 raise _StoppedError
-            written, digest = await _write_segment(ctx, url, out, digest, written)
-            on_bytes(written)
+            written, digest = await _write_fetch(ctx, fetch, out, digest, written)
+            on_bytes(done_before + written)
     return FetchedFile(written, digest.hexdigest())
+
+
+async def fetch_to_part(
+    ctx: DownloadContext, job: DownloadJob, paths: ItemPaths, *, on_bytes: Callable[[int], None]
+) -> FetchedFile:
+    """Мастер → лучший вариант → дорожки → `paths.part`. Возвращает размер и sha256 готового."""
+    master_text, master_url = await _get_playlist(ctx, job.manifest_url)
+    try:
+        master = parse_master_full(master_text, master_url)
+        variant = best_variant(master.variants, ctx.max_height)
+    except PlaylistError as exc:
+        raise DownloadFailedError(f"playlist: {exc}") from exc
+    audio = choose_audio(master, variant)
+    if audio is None:
+        # одна дорожка: байты сразу в итоговый файл, хеш потоком
+        return await _download_track(ctx, variant.url, paths.part, done_before=0, on_bytes=on_bytes)
+
+    video = await _download_track(
+        ctx, variant.url, paths.video_track, done_before=0, on_bytes=on_bytes
+    )
+    await _download_track(
+        ctx, audio.url, paths.audio_track, done_before=video.size, on_bytes=on_bytes
+    )
+    if ctx.stop.is_set():
+        raise _StoppedError
+    try:
+        await ctx.mux(paths.video_track, paths.audio_track, paths.part)
+    finally:
+        _remove(paths.video_track)
+        _remove(paths.audio_track)
+    size, sha256 = await asyncio.to_thread(hash_file, paths.part)
+    return FetchedFile(size, sha256)
 
 
 # --- диск -----------------------------------------------------------------------------------
@@ -264,12 +353,13 @@ async def process_download(ctx: DownloadContext, job: DownloadJob) -> DownloadOu
                 fetched = await fetch_to_part(
                     ctx,
                     job,
-                    paths.part,
+                    paths,
                     on_bytes=lambda n: ctx.progress.__setitem__(job.item_id, n),
                 )
-                finalize(paths, fetched, job)
+                await asyncio.to_thread(finalize, paths, fetched, job)
             finally:
-                _remove(paths.part)
+                for leftover in (paths.part, paths.video_track, paths.audio_track):
+                    _remove(leftover)
     except _StoppedError:
         return DownloadOutcome.STOPPED
     except (DownloadFailedError, StoragePathError, TargetNotAllowedError, OSError) as exc:
@@ -292,11 +382,13 @@ async def process_download(ctx: DownloadContext, job: DownloadJob) -> DownloadOu
 
 
 __all__ = [
+    "DEFAULT_MAX_HEIGHT",
     "DownloadContext",
     "DownloadFailedError",
     "DownloadOutcome",
     "FetchedFile",
     "existing_file",
+    "ffmpeg_mux",
     "fetch_to_part",
     "finalize",
     "hash_file",

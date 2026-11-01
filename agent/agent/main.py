@@ -115,6 +115,7 @@ async def serve(
             limiter=limiter,
             storage=settings.storage_path,
             stop=stop,
+            max_height=settings.download_max_height,
         )
         refused: RegistrationRefusedError | None = None
         try:
