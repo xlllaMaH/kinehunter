@@ -37,8 +37,22 @@ def check_target_url(url: str, env: Mapping[str, str] | None = None) -> None:
     if parts.scheme not in _ALLOWED_SCHEMES:
         raise TargetNotAllowedError(f"scheme {parts.scheme!r} is not allowed")
     host = (parts.hostname or "").lower()
-    if host not in get_allowed_hosts(env):
+    if not host_is_allowed(host, get_allowed_hosts(env)):
         raise TargetNotAllowedError(f"host {host!r} is not in {ALLOWED_TARGET_HOSTS_ENV}")
+
+
+def host_is_allowed(host: str, allowed: frozenset[str]) -> bool:
+    """Точное совпадение или маска `*.домен`: только поддомены, строго по границе точки.
+
+    `*.cdn.net` пропускает `edge-1.cdn.net` и `a.b.cdn.net`, но не `cdn.net` и не `evilcdn.net`.
+    """
+    if not host:
+        return False
+    if host in allowed:
+        return True
+    return any(
+        entry.startswith("*.") and len(entry) > 2 and host.endswith(entry[1:]) for entry in allowed
+    )
 
 
 def rps_ceiling(url: str) -> float:
