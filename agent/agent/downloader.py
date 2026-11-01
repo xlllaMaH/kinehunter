@@ -157,7 +157,7 @@ async def _get_playlist(ctx: DownloadContext, url: str) -> tuple[str, str]:
         try:
             response = await ctx.target.get(url)
         except (TargetUnavailableError, ResponseTooLargeError, TooManyRedirectsError) as exc:
-            error = type(exc).__name__
+            error = str(exc) or type(exc).__name__
         else:
             if response.status == 200:
                 return response.text, response.url
@@ -206,7 +206,7 @@ async def _write_fetch(
                     error = f"HTTP {status}"
                     retry_after = parse_retry_after(response.headers.get("retry-after"))
         except (TargetUnavailableError, httpx.TransportError, TooManyRedirectsError) as exc:
-            error = type(exc).__name__
+            error = str(exc) or type(exc).__name__
         if attempt + 1 == ctx.max_attempts:
             raise DownloadFailedError(f"segment: {error} after {ctx.max_attempts} attempts")
         await _retry_pause(ctx, attempt, retry_after)
