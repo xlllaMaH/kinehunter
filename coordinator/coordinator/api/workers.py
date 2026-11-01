@@ -175,7 +175,8 @@ async def progress(
             f"result id {outside[0]} is outside of the chunk [{chunk.start},{chunk.end}]",
         )
     await items.upsert_many(session, chunk.job_id, body.results)
-    return ProgressResponse(lease_until=chunk.lease_expires_at)
+    item_ids = await items.found_item_ids(session, chunk.job_id, body.results)
+    return ProgressResponse(lease_until=chunk.lease_expires_at, item_ids=item_ids)
 
 
 @agent_router.post("/{worker_id}/complete", response_model=OkResponse)

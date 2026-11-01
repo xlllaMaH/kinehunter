@@ -96,6 +96,22 @@ async def chunk_row(api: Api, chunk_id: int) -> tuple[object, ...]:
     )[0]
 
 
+async def test_progress_returns_item_ids_of_the_found_results_only_and_again_on_a_repeat(
+    api: Api,
+) -> None:
+    worker_id, headers, chunk_id, job_id = await leased(api, "pg-item-ids")
+    batch = {"results": [result(0), result(1, "found"), result(2, "found")], "next_id": 3}
+    first = (await progress(api, worker_id, headers, chunk_id, **batch)).json()
+    stored = {
+        int(r[0]): int(r[1])  # type: ignore[call-overload]
+        for r in await sql(api, "SELECT external_id, id FROM items WHERE job_id = :j", j=job_id)
+    }
+    assert first["item_ids"] == {"1": stored[1], "2": stored[2]}
+    # новый ключ идемпотентности, те же результаты: строки не менялись, id всё равно возвращаются
+    again = (await progress(api, worker_id, headers, chunk_id, **batch)).json()
+    assert again["item_ids"] == first["item_ids"]
+
+
 async def test_results_and_next_id_are_stored_and_the_lease_is_extended(api: Api) -> None:
     worker_id, headers, chunk_id, job_id = await leased(api, "pg-ok")
     await sql(

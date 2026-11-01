@@ -4,7 +4,8 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 
 from shared.protocol import ItemResult
-from sqlalchemy import and_, func, literal_column, or_
+from shared.statuses import ItemStatus
+from sqlalchemy import and_, func, literal_column, or_, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -90,6 +91,25 @@ async def upsert_many(
             session, {row.external_id: row.id for row in written}, {r.external_id: r for r in batch}
         )
     return UpsertStats(inserted, updated, len(unique) - inserted - updated)
+
+
+async def found_item_ids(
+    session: AsyncSession, job_id: int, results: Sequence[ItemResult]
+) -> dict[int, int]:
+    """external_id -> item_id для результатов `found`: по ним агент просит скачивание.
+
+    Читает из БД, а не из ответа вставки: повтор пачки ничего не изменил бы, но id нужны снова.
+    """
+    wanted = sorted({r.external_id for r in results if r.status is ItemStatus.FOUND})
+    ids: dict[int, int] = {}
+    for offset in range(0, len(wanted), _BATCH):
+        rows = await session.execute(
+            select(Item.external_id, Item.id).where(
+                Item.job_id == job_id, Item.external_id.in_(wanted[offset : offset + _BATCH])
+            )
+        )
+        ids.update({row.external_id: row.id for row in rows})
+    return ids
 
 
 async def _upsert_metadata(

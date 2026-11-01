@@ -33,6 +33,15 @@ EXPECTED_STATUS = {
     Outcome.UNAUTHORIZED: ItemStatus.FORBIDDEN,
     Outcome.NOT_FOUND: ItemStatus.NOT_FOUND,
 }
+FOUND_OR_LATER = {
+    s.value
+    for s in (
+        ItemStatus.FOUND,
+        ItemStatus.DOWNLOAD_QUEUED,
+        ItemStatus.DOWNLOADING,
+        ItemStatus.COMPLETED,
+    )
+}
 
 
 @pytest.fixture
@@ -161,12 +170,14 @@ async def test_the_agent_checks_a_whole_job_and_the_results_match_the_mock(
     assert sorted(items) == list(range(400))  # ни одного id не пропущено
     for external_id, (status, http_status, title) in items.items():
         entry = resolve(external_id, MOCK)
-        assert status == EXPECTED_STATUS[entry.outcome].value, external_id
         if entry.outcome is Outcome.FOUND:
+            # агент качает найденное параллельно с проверкой: любой шаг пути к completed
+            assert status in FOUND_OR_LATER, external_id
             assert http_status == 200 and title == clean(entry.title), external_id
         else:
+            assert status == EXPECTED_STATUS[entry.outcome].value, external_id
             assert title is None
-    assert any(i[0] == "found" for i in items.values())  # проверка осмысленна: найденные есть
+    assert any(i[0] in FOUND_OR_LATER for i in items.values())  # проверка осмысленна
 
     assert await sql(
         api, "SELECT status, count(*) FROM range_chunks WHERE job_id = :j GROUP BY status", j=job_id
@@ -186,7 +197,12 @@ async def test_every_id_is_checked_exactly_once(
     stats = (await mock_target.get(f"{BASE}/_admin/stats")).json()["ids"]
     for external_id in range(200):
         manifest = stats[str(external_id)].get("manifest", {})
-        assert sum(manifest.values()) == 1, f"id {external_id} checked {manifest}"
+        # у найденного видео манифест читает ещё и скачивание: проверка плюс загрузка
+        allowed = 2 if resolve(external_id, MOCK).outcome is Outcome.FOUND else 1
+        checked = sum(manifest.values())
+        assert 1 <= checked <= allowed, f"id {external_id} requested {manifest}"
+        if allowed == 1:
+            assert checked == 1
 
 
 async def test_found_items_keep_the_addresses_of_the_page_and_the_manifest(
@@ -235,7 +251,13 @@ async def test_a_stopped_and_restarted_agent_finishes_the_job_without_gaps(
     items = await stored(api, job_id)
     assert sorted(items) == list(range(600))
     stats = (await mock_target.get(f"{BASE}/_admin/stats")).json()["ids"]
-    repeated = [i for i in range(600) if sum(stats[str(i)].get("manifest", {}).values()) > 1]
+    # найденные видео читают манифест и при скачивании, поэтому повторы ищем среди остальных
+    repeated = [
+        i
+        for i in range(600)
+        if resolve(i, MOCK).outcome is not Outcome.FOUND
+        and sum(stats[str(i)].get("manifest", {}).values()) > 1
+    ]
     assert len(repeated) <= 16  # повторно проверены лишь id, бывшие в работе в момент остановки
 
 
