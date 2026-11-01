@@ -92,7 +92,10 @@ services:
       THREADS: 16
       STORAGE_PATH: /data
       AGENT_ENROLLMENT_KEY: ${AGENT_ENROLLMENT_KEY:?задай AGENT_ENROLLMENT_KEY в .env}
-      TARGET_BASE_URL: http://mock:8001
+      # По умолчанию агент ходит только на мок. Для настоящего сайта задай в .env оба значения
+      # (см. .env.example); потолок 50 RPS для не-мока зашит в код (shared.config.rps_ceiling).
+      TARGET_BASE_URL: ${TARGET_BASE_URL:-http://mock:8001}
+      ALLOWED_TARGET_HOSTS: ${ALLOWED_TARGET_HOSTS:-mock}
     volumes:
       - agent-data:/data
     depends_on:
