@@ -8,7 +8,7 @@ from contextlib import suppress
 
 import httpx
 from pydantic import ValidationError
-from shared.config import HARD_MAX_RPS, rps_ceiling
+from shared.config import HARD_MAX_RPS, is_mock_target, rps_ceiling
 
 from agent.blockproc import BlockContext
 from agent.breaker import Breaker
@@ -94,7 +94,11 @@ async def serve(
             adaptive=ceiling < HARD_MAX_RPS,  # AIMD только для настоящего сайта, не для мока
         )
         target = TargetClient(
-            target_http or make_http_client(),
+            target_http
+            or make_http_client(
+                # имя агента получает только мок (учёт запросов по агентам), настоящий сайт нет
+                worker_id=settings.worker_name if is_mock_target(settings.target_base_url) else None
+            ),
             limiter=limiter,
             # аварийный стоп только для настоящего сайта: на моке 403 обычное дело
             breaker=Breaker(stop) if ceiling < HARD_MAX_RPS else None,

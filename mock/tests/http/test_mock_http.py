@@ -148,7 +148,7 @@ def test_stats_ignore_service_paths(client: TestClient) -> None:
     client.get("/_health")
     client.get("/_admin/stats")
     client.get("/abc")
-    assert client.get("/_admin/stats").json() == {"total": 0, "ids": {}}
+    assert client.get("/_admin/stats").json() == {"total": 0, "ids": {}, "workers": {}}
 
 
 def test_stats_count_404_for_unknown_id(client: TestClient) -> None:
@@ -202,7 +202,7 @@ def test_reset_clears_stats(client: TestClient) -> None:
     response = client.post("/_admin/reset")
     assert response.status_code == 200
     assert response.json() == {"status": "ok"}
-    assert client.get("/_admin/stats").json() == {"total": 0, "ids": {}}
+    assert client.get("/_admin/stats").json() == {"total": 0, "ids": {}, "workers": {}}
 
 
 def test_reset_does_not_change_catalog_or_files(client: TestClient) -> None:

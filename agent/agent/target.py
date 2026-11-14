@@ -62,17 +62,23 @@ class TargetResponse:
 
 
 def make_http_client(
-    timeout: httpx.Timeout = DEFAULT_TIMEOUT, transport: httpx.AsyncBaseTransport | None = None
+    timeout: httpx.Timeout = DEFAULT_TIMEOUT,
+    transport: httpx.AsyncBaseTransport | None = None,
+    worker_id: str | None = None,
 ) -> httpx.AsyncClient:
     """Клиент для цели: без автоматических редиректов (их ведёт TargetClient) и без cookie.
 
-    `transport` нужен тестам, чтобы не ходить в сеть.
+    `transport` нужен тестам, чтобы не ходить в сеть. `worker_id` уходит заголовком
+    `X-Worker-Id`: так мок считает запросы по агентам; настоящему сайту его не передаём.
     """
+    headers = {"User-Agent": USER_AGENT}
+    if worker_id is not None:
+        headers["X-Worker-Id"] = worker_id
     return httpx.AsyncClient(
         timeout=timeout,
         transport=transport,
         follow_redirects=False,
-        headers={"User-Agent": USER_AGENT},
+        headers=headers,
         cookies=httpx.Cookies(),
     )
 
