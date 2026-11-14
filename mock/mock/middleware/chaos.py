@@ -1,8 +1,10 @@
-"""Сбои мока для проверки агента: 429 (5.04), 5xx (5.05), задержки (5.06), обрывы (5.07)."""
+"""Сбои мока: 429 (5.04), 5xx (5.05), задержки (5.06), обрывы (5.07), лимит RPS (5.08)."""
 
 import asyncio
+import math
 import random
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from email.utils import formatdate
 from enum import StrEnum
@@ -50,12 +52,45 @@ class ChaosConfig(BaseModel):
     truncate_probability: float = Field(default=0.0, ge=0, le=1)
     # Сервер «не понял» Range: отвечает 200 и целым телом вместо 206
     ignore_range_probability: float = Field(default=0.0, ge=0, le=1)
+    # Общий лимит мока: запросы сверх rps_limit в секунду получают 429 (0 выключает).
+    # rps_burst: сколько запросов подряд проходит из запаса; по умолчанию столько же, сколько rps
+    rps_limit: float = Field(default=0.0, ge=0, le=100_000)
+    rps_burst: int | None = Field(default=None, ge=1)
 
     @model_validator(mode="after")
     def _check_delay_range(self) -> Self:
         if self.delay_min_ms > self.delay_max_ms:
             raise ValueError("delay_min_ms must not exceed delay_max_ms")
         return self
+
+
+class TokenBucket:
+    """Ведро токенов: `rate` токенов в секунду, вмещает `burst`; запрос забирает один токен."""
+
+    def __init__(
+        self, rate: float, burst: int, clock: Callable[[], float] = time.monotonic
+    ) -> None:
+        self._rate = rate
+        self._burst = burst
+        self._clock = clock
+        self._tokens = float(burst)
+        self._last = clock()
+
+    def take(self) -> bool:
+        now = self._clock()
+        self._tokens = min(self._burst, self._tokens + (now - self._last) * self._rate)
+        self._last = now
+        if self._tokens < 1:
+            return False
+        self._tokens -= 1
+        return True
+
+
+def make_bucket(config: ChaosConfig, clock: Callable[[], float]) -> TokenBucket | None:
+    if config.rps_limit <= 0:
+        return None
+    burst = config.rps_burst or max(1, math.ceil(config.rps_limit))
+    return TokenBucket(config.rps_limit, burst, clock)
 
 
 @dataclass(frozen=True)
@@ -81,11 +116,15 @@ class Plan:
 class Chaos:
     """Настройки сбоев и их генератор случайных чисел (с зерном: тесты повторяются)."""
 
-    def __init__(self, seed: int = _DEFAULT_SEED) -> None:
+    def __init__(
+        self, seed: int = _DEFAULT_SEED, clock: Callable[[], float] = time.monotonic
+    ) -> None:
         self._lock = Lock()
         self._seed = seed
+        self._clock = clock
         self._rng = random.Random(seed)
         self._config = ChaosConfig()
+        self._bucket: TokenBucket | None = None
 
     @property
     def config(self) -> ChaosConfig:
@@ -95,11 +134,13 @@ class Chaos:
     def configure(self, config: ChaosConfig) -> None:
         with self._lock:
             self._config = config.model_copy()
+            self._bucket = make_bucket(self._config, self._clock)  # новое ведро: сразу полное
 
     def reset(self) -> None:
         """Вернуть «всё спокойно» и начальное зерно."""
         with self._lock:
             self._config = ChaosConfig()
+            self._bucket = None
             self._rng = random.Random(self._seed)
 
     def _hit(self, probability: float) -> bool:
@@ -107,9 +148,11 @@ class Chaos:
         return probability > 0 and self._rng.random() < probability
 
     def roll(self) -> Plan:
-        """План запроса: задержка, затем 429, затем 5xx; остальное только без этих сбоев."""
+        """План запроса: лимит мока, задержка, 429, 5xx; остальное только без этих сбоев."""
         with self._lock:
             config = self._config
+            if self._bucket is not None and not self._bucket.take():
+                return Plan(0.0, Fault(429, "Too Many Requests", retry_after_header(config)))
             delay_s = 0.0
             if self._hit(config.delay_probability):
                 delay_s = self._rng.randint(config.delay_min_ms, config.delay_max_ms) / 1000

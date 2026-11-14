@@ -11,8 +11,11 @@ from mock.domain.ids import uuid_for
 from mock.main import app
 from mock.middleware.chaos import (
     CHAOS,
+    Chaos,
     ChaosConfig,
     RetryAfterFormat,
+    TokenBucket,
+    make_bucket,
     retry_after_header,
     throttled,
 )
@@ -406,3 +409,95 @@ def test_the_new_probabilities_are_bounded() -> None:
             ChaosConfig(**{name: 1.2})
         with pytest.raises(ValidationError):
             ChaosConfig(**{name: -0.5})
+
+
+# --- общий лимит RPS (5.08) -----------------------------------------------------------------
+
+
+class FakeClock:
+    def __init__(self) -> None:
+        self.now = 1000.0
+
+    def __call__(self) -> float:
+        return self.now
+
+
+def test_the_bucket_lets_a_burst_through_then_refills_by_the_rate() -> None:
+    clock = FakeClock()
+    bucket = TokenBucket(10, 5, clock)
+    assert [bucket.take() for _ in range(7)] == [True] * 5 + [False] * 2
+    clock.now += 0.25  # 2,5 токена
+    assert [bucket.take() for _ in range(3)] == [True, True, False]
+    clock.now += 100  # запас не больше ёмкости
+    assert sum(bucket.take() for _ in range(20)) == 5
+
+
+def test_the_burst_defaults_to_the_rate_and_can_be_set() -> None:
+    clock = FakeClock()
+    assert make_bucket(ChaosConfig(), clock) is None
+    assert make_bucket(ChaosConfig(rps_limit=0.2), clock) is not None
+    default = make_bucket(ChaosConfig(rps_limit=7.5), clock)
+    assert sum(default.take() for _ in range(20)) == 8  # type: ignore[union-attr]
+    custom = make_bucket(ChaosConfig(rps_limit=7.5, rps_burst=2), clock)
+    assert sum(custom.take() for _ in range(20)) == 2  # type: ignore[union-attr]
+
+
+def test_chaos_limits_by_the_clock_and_the_limit_comes_first() -> None:
+    clock = FakeClock()
+    chaos = Chaos(clock=clock)
+    chaos.configure(
+        ChaosConfig(rps_limit=4, delay_probability=1, delay_min_ms=900, delay_max_ms=900)
+    )
+    plans = [chaos.roll() for _ in range(6)]
+    assert [p.fault is None for p in plans] == [True] * 4 + [False] * 2
+    limited = plans[-1]
+    assert limited.fault.status == 429  # type: ignore[union-attr]
+    assert limited.delay_s == 0  # отказ по лимиту приходит сразу, без задержки
+    assert plans[0].delay_s == 0.9
+    clock.now += 1
+    assert chaos.roll().fault is None
+
+
+def test_changing_the_config_fills_a_new_bucket_and_reset_removes_it() -> None:
+    clock = FakeClock()
+    chaos = Chaos(clock=clock)
+    chaos.configure(ChaosConfig(rps_limit=1))
+    assert chaos.roll().fault is None
+    assert chaos.roll().fault is not None
+    chaos.configure(ChaosConfig(rps_limit=1))
+    assert chaos.roll().fault is None
+    chaos.reset()
+    assert all(chaos.roll().fault is None for _ in range(20))
+
+
+def test_over_the_limit_over_http_gives_429_with_retry_after(client: TestClient) -> None:
+    CHAOS.configure(ChaosConfig(rps_limit=5, retry_after_seconds=3))
+    responses = [client.get("/99999999") for _ in range(40)]
+    statuses = [r.status_code for r in responses]
+    assert statuses[:5] == [404] * 5  # запас ведра
+    assert statuses.count(429) >= 20  # 40 запросов быстрее, чем набегают токены
+    assert all(r.headers["Retry-After"] == "3" for r in responses if r.status_code == 429)
+
+
+def test_the_limit_does_not_touch_admin_and_health(client: TestClient) -> None:
+    CHAOS.configure(ChaosConfig(rps_limit=1, rps_burst=1))
+    client.get("/99999999")
+    assert client.get("/99999999").status_code == 429
+    assert all(client.get("/_health").status_code == 200 for _ in range(10))
+    assert client.get("/_admin/stats").status_code == 200
+
+
+def test_the_limit_counts_in_the_stats(client: TestClient) -> None:
+    video_id = found_id()
+    CHAOS.configure(ChaosConfig(rps_limit=1, rps_burst=1))
+    client.get(f"/{video_id}/master.m3u8")
+    client.get(f"/{video_id}/master.m3u8")
+    manifest = STATS.snapshot()["ids"][str(video_id)]["manifest"]  # type: ignore[index]
+    assert manifest == {"200": 1, "429": 1}
+
+
+def test_a_negative_limit_or_a_zero_burst_is_refused() -> None:
+    with pytest.raises(ValidationError):
+        ChaosConfig(rps_limit=-1)
+    with pytest.raises(ValidationError):
+        ChaosConfig(rps_burst=0)
