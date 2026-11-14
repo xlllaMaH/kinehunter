@@ -5,7 +5,7 @@ x-agent: &agent
   depends_on:
     coordinator:
       condition: service_healthy
-    mock:
+    toxiproxy:
       condition: service_healthy
 
 x-agent-env: &agent-env
@@ -14,7 +14,6 @@ x-agent-env: &agent-env
   AGENT_ENROLLMENT_KEY: ${AGENT_ENROLLMENT_KEY:?задай AGENT_ENROLLMENT_KEY в .env}
   # По умолчанию агент ходит только на мок. Для настоящего сайта задай в .env оба значения
   # (см. .env.example); потолок 50 RPS для не-мока зашит в код (shared.config.rps_ceiling).
-  TARGET_BASE_URL: ${TARGET_BASE_URL:-http://mock:8001}
   ALLOWED_TARGET_HOSTS: ${ALLOWED_TARGET_HOSTS:-mock}
   DOWNLOAD_MAX_HEIGHT: ${DOWNLOAD_MAX_HEIGHT:-1080}
 
@@ -82,7 +81,8 @@ services:
       timeout: 3s
       retries: 10
 
-  mock:
+  # Настоящий мок. Имя `mock` для агентов носит toxiproxy (ниже): агенты ходят к моку через него.
+  mock-origin:
     build:
       context: .
       dockerfile: mock/Dockerfile
@@ -99,6 +99,29 @@ services:
       timeout: 3s
       retries: 10
 
+  # Сетевые сбои между агентами и моком (Toxiproxy). Свой прокси на агента: порты 8101..8103 из
+  # deploy/toxiproxy.json. Агенты видят его как хост `mock`, поэтому для них цель по-прежнему мок.
+  # API на 127.0.0.1:8474: `toxiproxy-cli` или HTTP (latency, timeout, limit_data, reset_peer...).
+  toxiproxy:
+    image: ghcr.io/shopify/toxiproxy:2.12.0@sha256:9378ed52a28bc50edc1350f936f518f31fa95f0d15917d6eb40b8e376d1a214e
+    command: ["-host=0.0.0.0", "-config=/config/toxiproxy.json"]
+    volumes:
+      - ./deploy/toxiproxy.json:/config/toxiproxy.json:ro
+    ports:
+      - "127.0.0.1:${TOXIPROXY_PORT:-8474}:8474"
+    networks:
+      default:
+        aliases:
+          - mock
+    depends_on:
+      mock-origin:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "/toxiproxy-cli", "list"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
   # Три агента из одного образа (значения из stand.yaml). Образ собирает worker-01, остальные его берут.
   worker-01:
     <<: *agent
@@ -110,6 +133,7 @@ services:
     environment:
       <<: *agent-env
       WORKER_NAME: worker-01
+      TARGET_BASE_URL: ${TARGET_BASE_URL:-http://mock:8101}
       THREADS: 16
     volumes:
       - worker-01-data:/data
@@ -121,6 +145,7 @@ services:
     environment:
       <<: *agent-env
       WORKER_NAME: worker-02
+      TARGET_BASE_URL: ${TARGET_BASE_URL:-http://mock:8102}
       THREADS: 32
     volumes:
       - worker-02-data:/data
@@ -132,6 +157,7 @@ services:
     environment:
       <<: *agent-env
       WORKER_NAME: worker-03
+      TARGET_BASE_URL: ${TARGET_BASE_URL:-http://mock:8103}
       THREADS: 64
     # Хранилище в памяти на 500 МБ: для проверки «кончилось место» (5.30); mode даёт писать не-root агенту
     tmpfs:

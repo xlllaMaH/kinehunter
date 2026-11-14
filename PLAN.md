@@ -474,7 +474,7 @@ SIGTERM: перестать брать новое, отправить после
 - [x] **5.08** Общий token bucket мока: > N RPS → 429
 - [x] **5.09** `PUT /_admin/scenario`: normal, rate_limit_storm, flaky_5xx, slow_network
 - [x] **5.10** Учёт по `X-Worker-Id` в `/_admin/stats`
-- [ ] **5.11** Toxiproxy между агентами и моком, отдельный proxy на агента
+- [x] **5.11** Toxiproxy между агентами и моком, отдельный proxy на агента
 
 **Координатор**
 
