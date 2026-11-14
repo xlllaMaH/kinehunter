@@ -34,24 +34,30 @@ TIMEOUT_S = 300.0
 UNFINISHED = (ItemStatus.FOUND, ItemStatus.DOWNLOAD_QUEUED, ItemStatus.DOWNLOADING)
 
 
+WORKERS = ("worker-01", "worker-02", "worker-03")
+
+
 def disk_files() -> tuple[dict[str, str], list[str]]:
-    """(путь → sha256 для video.mp4, лишние файлы) внутри хранилища агента."""
+    """(путь → sha256 для video.mp4, лишние файлы) в хранилищах всех агентов вместе."""
     command = (
         "cd /data && find . -type f -name video.mp4 -exec sha256sum {} + ; "
         "echo ---; find . -type f ! -name video.mp4 ! -name metadata.json"
     )
-    out = subprocess.run(
-        ["docker", "compose", "exec", "-T", "agent", "sh", "-c", command],
-        capture_output=True,
-        text=True,
-        check=True,
-    ).stdout
-    good, _, extra = out.partition("---\n")
-    files = {}
-    for line in good.splitlines():
-        sha, _, path = line.partition("  ")
-        files[path.removeprefix("./")] = sha
-    return files, [p.removeprefix("./") for p in extra.splitlines() if p]
+    files: dict[str, str] = {}
+    extras: list[str] = []
+    for worker in WORKERS:
+        out = subprocess.run(
+            ["docker", "compose", "exec", "-T", worker, "sh", "-c", command],
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout
+        good, _, extra = out.partition("---\n")
+        for line in good.splitlines():
+            sha, _, path = line.partition("  ")
+            files[path.removeprefix("./")] = sha
+        extras += [p.removeprefix("./") for p in extra.splitlines() if p]
+    return files, extras
 
 
 async def wait_until_done(session_factory, job_id: int) -> None:  # type: ignore[no-untyped-def]

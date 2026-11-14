@@ -81,12 +81,16 @@ services:
       timeout: 3s
       retries: 10
 
-  # Один агент для MVP-1. Три агента (worker-01..03 с разными ресурсами) появятся на этапе 5.
-  agent:
+  # Три агента из одного образа (значения из stand.yaml). Образ собирает worker-01, остальные его берут.
+  worker-01:
+    &agent
+    image: video-discovery-agent
     build:
       context: .
       dockerfile: agent/Dockerfile
-    environment:
+    cpus: 0.5
+    mem_limit: 256m
+    environment: &agent-env
       WORKER_NAME: worker-01
       COORDINATOR_URL: http://coordinator:8000
       THREADS: 16
@@ -98,13 +102,39 @@ services:
       ALLOWED_TARGET_HOSTS: ${ALLOWED_TARGET_HOSTS:-mock}
       DOWNLOAD_MAX_HEIGHT: ${DOWNLOAD_MAX_HEIGHT:-1080}
     volumes:
-      - agent-data:/data
-    depends_on:
+      - worker-01-data:/data
+    depends_on: &agent-deps
       coordinator:
         condition: service_healthy
       mock:
         condition: service_healthy
 
+  worker-02:
+    <<: *agent
+    build: !reset null
+    cpus: 1
+    mem_limit: 512m
+    environment:
+      <<: *agent-env
+      WORKER_NAME: worker-02
+      THREADS: 32
+    volumes:
+      - worker-02-data:/data
+
+  worker-03:
+    <<: *agent
+    build: !reset null
+    cpus: 2
+    mem_limit: 1g
+    environment:
+      <<: *agent-env
+      WORKER_NAME: worker-03
+      THREADS: 64
+    volumes:
+      - worker-03-data:/data
+
 volumes:
   postgres-data:
-  agent-data:
+  worker-01-data:
+  worker-02-data:
+  worker-03-data:
