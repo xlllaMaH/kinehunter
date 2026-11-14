@@ -9,6 +9,7 @@ from mock.domain.catalog import Outcome, resolve
 from mock.domain.content import expected_sha256
 from mock.domain.hls import segment_count
 from mock.domain.ids import slug_for, uuid_for
+from mock.middleware.chaos import CHAOS
 from mock.middleware.stats import STATS
 
 router = APIRouter(prefix="/_admin")
@@ -21,8 +22,9 @@ async def stats() -> dict[str, object]:
 
 @router.post("/reset")
 async def reset() -> dict[str, str]:
-    """Сбросить накопленное состояние (сейчас — статистику запросов)."""
+    """Сбросить накопленное состояние: статистику запросов и настройки сбоев."""
     STATS.reset()
+    CHAOS.reset()
     return {"status": "ok"}
 
 

@@ -1,0 +1,130 @@
+import time
+from collections.abc import Iterator
+from email.utils import parsedate_to_datetime
+
+import pytest
+from fastapi.testclient import TestClient
+from mock.config import Settings, get_settings
+from mock.domain.catalog import Outcome, resolve
+from mock.domain.ids import uuid_for
+from mock.main import app
+from mock.middleware.chaos import (
+    CHAOS,
+    ChaosConfig,
+    RetryAfterFormat,
+    retry_after_header,
+)
+from mock.middleware.stats import STATS
+from pydantic import ValidationError
+
+SETTINGS = Settings(seed=42, found_ratio=0.3, min_size=5_000, max_size=40_000, segment_bytes=8_000)
+
+
+@pytest.fixture
+def client() -> Iterator[TestClient]:
+    app.dependency_overrides[get_settings] = lambda: SETTINGS
+    STATS.reset()
+    CHAOS.reset()
+    yield TestClient(app)
+    CHAOS.reset()
+    STATS.reset()
+    app.dependency_overrides.clear()
+
+
+def found_id() -> int:
+    return next(i for i in range(100_000) if resolve(i, SETTINGS).outcome is Outcome.FOUND)
+
+
+def storm(probability: float = 1.0, **kwargs: object) -> None:
+    CHAOS.configure(ChaosConfig(rate_limit_probability=probability, **kwargs))  # type: ignore[arg-type]
+
+
+def test_by_default_nothing_is_broken(client: TestClient) -> None:
+    assert client.get(f"/{found_id()}/master.m3u8").status_code == 200
+
+
+def test_every_kind_of_site_request_can_get_429(client: TestClient) -> None:
+    video_id = found_id()
+    uuid = uuid_for(SETTINGS.seed, video_id)
+    storm()
+    paths = [
+        f"/{video_id}",
+        f"/{video_id}/master.m3u8",
+        f"/{uuid}/media.m3u8?quality=360",
+        f"/{video_id}/seg/360/0.ts",
+        "/99999999",  # даже несуществующий id: сбой раньше, чем мок решает судьбу запроса
+    ]
+    for path in paths:
+        response = client.get(path, follow_redirects=False)
+        assert response.status_code == 429, path
+        assert response.text == "Too Many Requests"
+
+
+def test_retry_after_comes_in_seconds_by_default(client: TestClient) -> None:
+    storm(retry_after_seconds=7)
+    assert client.get("/1").headers["Retry-After"] == "7"
+
+
+def test_retry_after_can_be_an_http_date_in_the_future(client: TestClient) -> None:
+    storm(retry_after_format=RetryAfterFormat.HTTP_DATE, retry_after_seconds=30)
+    value = client.get("/1").headers["Retry-After"]
+    assert value.endswith(" GMT")
+    wait = parsedate_to_datetime(value).timestamp() - time.time()
+    assert 25 <= wait <= 31
+
+
+def test_retry_after_can_be_left_out(client: TestClient) -> None:
+    storm(retry_after_format=RetryAfterFormat.NONE)
+    response = client.get("/1")
+    assert response.status_code == 429
+    assert "Retry-After" not in response.headers
+
+
+def test_the_http_date_is_computed_from_the_given_moment() -> None:
+    config = ChaosConfig(retry_after_format=RetryAfterFormat.HTTP_DATE, retry_after_seconds=60)
+    header = retry_after_header(config, now=0)
+    assert header == {"Retry-After": "Thu, 01 Jan 1970 00:01:00 GMT"}
+
+
+def test_only_a_share_of_requests_fails_by_the_probability(client: TestClient) -> None:
+    storm(0.5)
+    statuses = [client.get("/99999999").status_code for _ in range(200)]
+    failed = statuses.count(429)
+    assert 70 <= failed <= 130
+    assert set(statuses) == {404, 429}
+
+
+def test_the_same_seed_gives_the_same_sequence(client: TestClient) -> None:
+    storm(0.5)
+    first = [client.get("/99999999").status_code for _ in range(30)]
+    CHAOS.reset()
+    storm(0.5)
+    assert [client.get("/99999999").status_code for _ in range(30)] == first
+
+
+def test_admin_and_health_are_never_broken(client: TestClient) -> None:
+    storm()
+    assert client.get("/_health").status_code == 200
+    assert client.get("/_admin/stats").status_code == 200
+    assert client.get(f"/_admin/expected/{found_id()}").status_code == 200
+
+
+def test_a_429_is_counted_in_the_stats_with_its_status(client: TestClient) -> None:
+    video_id = found_id()
+    storm()
+    client.get(f"/{video_id}/master.m3u8")
+    snapshot = STATS.snapshot()
+    assert snapshot["ids"][str(video_id)]["manifest"] == {"429": 1}  # type: ignore[index]
+
+
+def test_reset_turns_the_chaos_off(client: TestClient) -> None:
+    storm()
+    assert client.post("/_admin/reset").status_code == 200
+    assert CHAOS.config == ChaosConfig()
+    assert client.get("/99999999").status_code == 404
+
+
+@pytest.mark.parametrize("probability", [-0.1, 1.1])
+def test_a_probability_outside_zero_and_one_is_refused(probability: float) -> None:
+    with pytest.raises(ValidationError):
+        ChaosConfig(rate_limit_probability=probability)
