@@ -1,4 +1,4 @@
-"""Сбои мока: 429 (5.04), 5xx (5.05), задержки (5.06), обрывы (5.07), лимит RPS (5.08)."""
+"""Сбои мока: 429, 5xx, задержки, обрывы, лимит RPS (5.04–5.08) и сценарии из них (5.09)."""
 
 import asyncio
 import math
@@ -93,6 +93,34 @@ def make_bucket(config: ChaosConfig, clock: Callable[[], float]) -> TokenBucket 
     return TokenBucket(config.rps_limit, burst, clock)
 
 
+class Scenario(StrEnum):
+    """Готовые наборы сбоев для `PUT /_admin/scenario`; CUSTOM: настройки заданы вручную."""
+
+    NORMAL = "normal"
+    RATE_LIMIT_STORM = "rate_limit_storm"
+    FLAKY_5XX = "flaky_5xx"
+    SLOW_NETWORK = "slow_network"
+    CUSTOM = "custom"
+
+
+SCENARIOS: dict[Scenario, ChaosConfig] = {
+    Scenario.NORMAL: ChaosConfig(),
+    # Шторм 429: большая часть запросов получает отказ с паузой в 2 с
+    Scenario.RATE_LIMIT_STORM: ChaosConfig(rate_limit_probability=0.6, retry_after_seconds=2),
+    # Нестабильный сервер: каждый третий запрос получает 500, 502 или 503
+    Scenario.FLAKY_5XX: ChaosConfig(server_error_probability=0.3),
+    # Плохая сеть: задержки до 1,5 с, медленные тела и редкие обрывы
+    Scenario.SLOW_NETWORK: ChaosConfig(
+        delay_probability=0.5,
+        delay_min_ms=200,
+        delay_max_ms=1500,
+        slow_body_probability=0.5,
+        slow_body_bytes_per_s=64 * 1024,
+        truncate_probability=0.05,
+    ),
+}
+
+
 @dataclass(frozen=True)
 class Fault:
     """Сбой, которым мок отвечает вместо обычного ответа."""
@@ -124,6 +152,7 @@ class Chaos:
         self._clock = clock
         self._rng = random.Random(seed)
         self._config = ChaosConfig()
+        self._scenario = Scenario.NORMAL
         self._bucket: TokenBucket | None = None
 
     @property
@@ -131,15 +160,26 @@ class Chaos:
         with self._lock:
             return self._config.model_copy()
 
-    def configure(self, config: ChaosConfig) -> None:
+    @property
+    def scenario(self) -> Scenario:
+        with self._lock:
+            return self._scenario
+
+    def configure(self, config: ChaosConfig, scenario: Scenario = Scenario.CUSTOM) -> None:
         with self._lock:
             self._config = config.model_copy()
+            self._scenario = scenario
             self._bucket = make_bucket(self._config, self._clock)  # новое ведро: сразу полное
+
+    def apply(self, scenario: Scenario) -> None:
+        """Включить готовый сценарий: он заменяет все текущие настройки сбоев."""
+        self.configure(SCENARIOS[scenario], scenario)
 
     def reset(self) -> None:
         """Вернуть «всё спокойно» и начальное зерно."""
         with self._lock:
             self._config = ChaosConfig()
+            self._scenario = Scenario.NORMAL
             self._bucket = None
             self._rng = random.Random(self._seed)
 
