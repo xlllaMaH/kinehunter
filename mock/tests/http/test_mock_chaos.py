@@ -1,3 +1,4 @@
+import asyncio
 import time
 from collections.abc import Iterator
 from email.utils import parsedate_to_datetime
@@ -13,6 +14,7 @@ from mock.middleware.chaos import (
     ChaosConfig,
     RetryAfterFormat,
     retry_after_header,
+    throttled,
 )
 from mock.middleware.stats import STATS
 from pydantic import ValidationError
@@ -188,3 +190,105 @@ def test_wrong_5xx_statuses_are_refused(statuses: list[int]) -> None:
 def test_a_probability_of_5xx_outside_zero_and_one_is_refused() -> None:
     with pytest.raises(ValidationError):
         ChaosConfig(server_error_probability=1.5)
+
+
+# --- задержки (5.06) ------------------------------------------------------------------------
+
+
+def timed_get(client: TestClient, path: str) -> tuple[float, object]:
+    started = time.monotonic()
+    response = client.get(path)
+    return time.monotonic() - started, response
+
+
+def test_a_delayed_answer_waits_within_the_range_and_stays_correct(client: TestClient) -> None:
+    video_id = found_id()
+    plain = client.get(f"/{video_id}/master.m3u8")
+    CHAOS.configure(ChaosConfig(delay_probability=1, delay_min_ms=200, delay_max_ms=300))
+    elapsed, response = timed_get(client, f"/{video_id}/master.m3u8")
+    assert 0.19 <= elapsed <= 1.0
+    assert response.status_code == 200  # type: ignore[attr-defined]
+    assert response.text == plain.text  # type: ignore[attr-defined]
+
+
+def test_a_delay_also_comes_before_a_fault(client: TestClient) -> None:
+    CHAOS.configure(
+        ChaosConfig(
+            delay_probability=1,
+            delay_min_ms=150,
+            delay_max_ms=150,
+            rate_limit_probability=1,
+        )
+    )
+    elapsed, response = timed_get(client, "/1")
+    assert elapsed >= 0.14
+    assert response.status_code == 429  # type: ignore[attr-defined]
+
+
+def test_without_the_probability_there_is_no_delay(client: TestClient) -> None:
+    CHAOS.configure(ChaosConfig(delay_probability=0, delay_min_ms=900, delay_max_ms=900))
+    assert timed_get(client, "/99999999")[0] < 0.5
+
+
+def test_a_slow_body_arrives_whole_but_takes_the_time_of_its_size(client: TestClient) -> None:
+    video_id = found_id()
+    path = f"/{video_id}/seg/360/0.ts"
+    plain = client.get(path)
+    assert plain.status_code == 200
+    size = len(plain.content)
+    assert size > 4000  # на скорости 20 КБ/с тело в 4+ КБ идёт заметно дольше обычного
+    CHAOS.configure(ChaosConfig(slow_body_probability=1, slow_body_bytes_per_s=20_000))
+    elapsed, response = timed_get(client, path)
+    assert response.status_code == 200  # type: ignore[attr-defined]
+    assert response.content == plain.content  # type: ignore[attr-defined]
+    assert elapsed >= size / 20_000 * 0.7
+
+
+def test_a_fault_is_never_slowed_and_slowness_does_not_hide_the_status(client: TestClient) -> None:
+    CHAOS.configure(
+        ChaosConfig(slow_body_probability=1, slow_body_bytes_per_s=1, server_error_probability=1)
+    )
+    elapsed, response = timed_get(client, "/1")
+    assert response.status_code in {500, 502, 503}  # type: ignore[attr-defined]
+    assert elapsed < 0.5
+
+
+def test_a_body_that_fits_one_chunk_is_not_cut() -> None:
+    sent: list[dict[str, object]] = []
+
+    async def send(message: dict[str, object]) -> None:
+        sent.append(message)
+
+    async def run() -> None:
+        slow = throttled(send, 100_000)  # type: ignore[arg-type]
+        await slow({"type": "http.response.start", "status": 200, "headers": []})
+        await slow({"type": "http.response.body", "body": b"tiny"})
+
+    asyncio.run(run())
+    assert [m["type"] for m in sent] == ["http.response.start", "http.response.body"]
+    assert sent[1]["body"] == b"tiny"
+
+
+def test_slow_chunks_keep_more_body_flags_right() -> None:
+    sent: list[dict[str, object]] = []
+
+    async def send(message: dict[str, object]) -> None:
+        sent.append(message)
+
+    async def run() -> None:
+        slow = throttled(send, 1_000_000)  # type: ignore[arg-type]
+        await slow({"type": "http.response.body", "body": b"x" * 120_000})
+
+    asyncio.run(run())
+    assert b"".join(m["body"] for m in sent) == b"x" * 120_000  # type: ignore[misc]
+    assert [m["more_body"] for m in sent][:-1] == [True] * (len(sent) - 1)
+    assert sent[-1]["more_body"] is False
+
+
+def test_the_delay_range_must_be_ordered_and_bounded() -> None:
+    with pytest.raises(ValidationError):
+        ChaosConfig(delay_min_ms=500, delay_max_ms=100)
+    with pytest.raises(ValidationError):
+        ChaosConfig(delay_max_ms=61_000)
+    with pytest.raises(ValidationError):
+        ChaosConfig(slow_body_bytes_per_s=0)

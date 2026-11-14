@@ -1,5 +1,6 @@
-"""Сбои мока для проверки агента: 429 с `Retry-After` (5.04), 5xx (5.05); остальные в 5.06–5.09."""
+"""Сбои мока для проверки агента: 429 с `Retry-After` (5.04), 5xx (5.05), задержки (5.06)."""
 
+import asyncio
 import random
 import time
 from dataclasses import dataclass, field
@@ -7,15 +8,17 @@ from email.utils import formatdate
 from enum import StrEnum
 from http import HTTPStatus
 from threading import Lock
-from typing import Annotated
+from typing import Annotated, Self
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 from starlette.responses import PlainTextResponse
-from starlette.types import ASGIApp, Receive, Scope, Send
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 # Служебные пути сбоям не подвержены: иначе нельзя ни управлять моком, ни проверить его здоровье
 _EXEMPT_PREFIXES = ("/_admin", "/_health")
 _DEFAULT_SEED = 42
+# Медленное тело уходит кусками по 1/20 секунды отдачи: на скорости 20 КБ/с это куски по 1 КБ
+_SLOW_BODY_TICKS_PER_S = 20
 
 
 class RetryAfterFormat(StrEnum):
@@ -34,6 +37,19 @@ class ChaosConfig(BaseModel):
     server_error_statuses: list[Annotated[int, Field(ge=500, le=599)]] = Field(
         default_factory=lambda: [500, 502, 503], min_length=1
     )
+    # Задержка перед ответом (любым, в том числе сбоем): от delay_min_ms до delay_max_ms
+    delay_probability: float = Field(default=0.0, ge=0, le=1)
+    delay_min_ms: int = Field(default=500, ge=0, le=60_000)
+    delay_max_ms: int = Field(default=2000, ge=0, le=60_000)
+    # Медленная отдача тела успешного ответа: байт в секунду
+    slow_body_probability: float = Field(default=0.0, ge=0, le=1)
+    slow_body_bytes_per_s: int = Field(default=32 * 1024, ge=1)
+
+    @model_validator(mode="after")
+    def _check_delay_range(self) -> Self:
+        if self.delay_min_ms > self.delay_max_ms:
+            raise ValueError("delay_min_ms must not exceed delay_max_ms")
+        return self
 
 
 @dataclass(frozen=True)
@@ -43,6 +59,15 @@ class Fault:
     status: int
     body: str
     headers: dict[str, str] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class Plan:
+    """Что мок сделает с этим запросом: подождёт, ответит сбоем или отдаст тело медленно."""
+
+    delay_s: float = 0.0
+    fault: Fault | None = None
+    body_bytes_per_s: int | None = None
 
 
 class Chaos:
@@ -69,20 +94,25 @@ class Chaos:
             self._config = ChaosConfig()
             self._rng = random.Random(self._seed)
 
-    def roll(self) -> Fault | None:
-        """Сбой для этого запроса или None, если пропускаем. Сначала 429, потом 5xx."""
+    def _hit(self, probability: float) -> bool:
+        # при нулевой вероятности генератор не трогаем: включённый один сбой не сдвигает другие
+        return probability > 0 and self._rng.random() < probability
+
+    def roll(self) -> Plan:
+        """План запроса: задержка, затем 429, затем 5xx; медленное тело только без сбоя."""
         with self._lock:
             config = self._config
-            if config.rate_limit_probability > 0 and (
-                self._rng.random() < config.rate_limit_probability
-            ):
-                return Fault(429, "Too Many Requests", retry_after_header(config))
-            if config.server_error_probability > 0 and (
-                self._rng.random() < config.server_error_probability
-            ):
+            delay_s = 0.0
+            if self._hit(config.delay_probability):
+                delay_s = self._rng.randint(config.delay_min_ms, config.delay_max_ms) / 1000
+            if self._hit(config.rate_limit_probability):
+                fault = Fault(429, "Too Many Requests", retry_after_header(config))
+                return Plan(delay_s, fault)
+            if self._hit(config.server_error_probability):
                 status = self._rng.choice(config.server_error_statuses)
-                return Fault(status, HTTPStatus(status).phrase)
-            return None
+                return Plan(delay_s, Fault(status, HTTPStatus(status).phrase))
+            slow = self._hit(config.slow_body_probability)
+            return Plan(delay_s, None, config.slow_body_bytes_per_s if slow else None)
 
 
 CHAOS = Chaos()
@@ -98,8 +128,28 @@ def retry_after_header(config: ChaosConfig, now: float | None = None) -> dict[st
     return {}
 
 
+def throttled(send: Send, bytes_per_s: int) -> Send:
+    """`send`, который отдаёт тело кусками с паузами, чтобы выходила заданная скорость."""
+    step = max(1, bytes_per_s // _SLOW_BODY_TICKS_PER_S)
+
+    async def slow_send(message: Message) -> None:
+        body = message.get("body", b"")
+        if message["type"] != "http.response.body" or len(body) <= step:
+            await send(message)
+            return
+        more = message.get("more_body", False)
+        for start in range(0, len(body), step):
+            piece = body[start : start + step]
+            last = start + step >= len(body)
+            await send({"type": message["type"], "body": piece, "more_body": more or not last})
+            if more or not last:
+                await asyncio.sleep(len(piece) / bytes_per_s)
+
+    return slow_send
+
+
 class ChaosMiddleware:
-    """ASGI-middleware: часть запросов к сайту получает сбой до того, как дойдёт до ручек."""
+    """ASGI-middleware: запросы к сайту задерживаются, получают сбой или медленное тело."""
 
     def __init__(self, app: ASGIApp) -> None:
         self.app = app
@@ -108,9 +158,15 @@ class ChaosMiddleware:
         if scope["type"] != "http" or scope["path"].startswith(_EXEMPT_PREFIXES):
             await self.app(scope, receive, send)
             return
-        fault = CHAOS.roll()
-        if fault is None:
-            await self.app(scope, receive, send)
+        plan = CHAOS.roll()
+        if plan.delay_s:
+            await asyncio.sleep(plan.delay_s)
+        if plan.fault is not None:
+            response = PlainTextResponse(
+                plan.fault.body, status_code=plan.fault.status, headers=plan.fault.headers
+            )
+            await response(scope, receive, send)
             return
-        response = PlainTextResponse(fault.body, status_code=fault.status, headers=fault.headers)
-        await response(scope, receive, send)
+        if plan.body_bytes_per_s is not None:
+            send = throttled(send, plan.body_bytes_per_s)
+        await self.app(scope, receive, send)
