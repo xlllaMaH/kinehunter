@@ -292,3 +292,117 @@ def test_the_delay_range_must_be_ordered_and_bounded() -> None:
         ChaosConfig(delay_max_ms=61_000)
     with pytest.raises(ValidationError):
         ChaosConfig(slow_body_bytes_per_s=0)
+
+
+# --- обрывы и игнорирование Range (5.07) ----------------------------------------------------
+
+
+def segment_path(video_id: int | None = None) -> str:
+    return f"/{video_id or found_id()}/seg/360/0.ts"
+
+
+def test_a_server_that_ignores_range_answers_200_with_the_whole_body(client: TestClient) -> None:
+    path = segment_path()
+    full = client.get(path).content
+    assert client.get(path, headers={"Range": "bytes=10-19"}).status_code == 206
+    CHAOS.configure(ChaosConfig(ignore_range_probability=1))
+    response = client.get(path, headers={"Range": "bytes=10-19"})
+    assert response.status_code == 200
+    assert response.content == full
+    assert "Content-Range" not in response.headers
+
+
+def test_ignoring_range_hits_only_a_share_of_requests(client: TestClient) -> None:
+    path = segment_path()
+    CHAOS.configure(ChaosConfig(ignore_range_probability=0.5))
+    statuses = [client.get(path, headers={"Range": "bytes=0-9"}).status_code for _ in range(100)]
+    assert set(statuses) == {200, 206}
+    assert 25 <= statuses.count(200) <= 75
+
+
+async def raw_get(path: str) -> list[dict[str, object]]:
+    """Запрос прямо к ASGI-приложению: видно сообщения, которые ушли бы клиенту."""
+    sent: list[dict[str, object]] = []
+
+    asked = False
+
+    async def receive() -> dict[str, object]:
+        nonlocal asked
+        if not asked:  # первый вызов отдаёт запрос, дальше клиент «молчит», а не «отключился»
+            asked = True
+            return {"type": "http.request", "body": b"", "more_body": False}
+        await asyncio.Event().wait()
+        raise AssertionError("unreachable")
+
+    async def send(message: dict[str, object]) -> None:
+        sent.append(message)
+
+    scope = {
+        "type": "http",
+        "asgi": {"version": "3.0"},
+        "http_version": "1.1",
+        "method": "GET",
+        "scheme": "http",
+        "path": path,
+        "raw_path": path.encode(),
+        "query_string": b"",
+        "root_path": "",
+        "headers": [],
+        "client": ("test", 1),
+        "server": ("test", 80),
+    }
+    await app(scope, receive, send)  # type: ignore[arg-type]
+    return sent
+
+
+def test_a_truncated_body_never_completes_and_is_shorter_than_declared(client: TestClient) -> None:
+    path = segment_path()
+    declared = len(client.get(path).content)
+    CHAOS.configure(ChaosConfig(truncate_probability=1))
+    sent = asyncio.run(raw_get(path))
+    start, bodies = sent[0], sent[1:]
+    assert start["status"] == 200
+    got = sum(len(m["body"]) for m in bodies)  # type: ignore[arg-type]
+    assert 0.1 * declared - 1 <= got <= 0.9 * declared + 1
+    assert got < declared
+    assert all(m["more_body"] is True for m in bodies)  # ответ так и не завершён
+
+
+def test_the_cut_point_differs_between_requests_but_stays_within_bounds(
+    client: TestClient,
+) -> None:
+    path = segment_path()
+    declared = len(client.get(path).content)
+    CHAOS.configure(ChaosConfig(truncate_probability=1))
+    sizes = {
+        sum(len(m["body"]) for m in asyncio.run(raw_get(path))[1:])  # type: ignore[arg-type]
+        for _ in range(12)
+    }
+    assert len(sizes) > 3
+    assert all(0 < s < declared for s in sizes)
+
+
+def test_responses_without_a_length_are_not_cut(client: TestClient) -> None:
+    CHAOS.configure(ChaosConfig(truncate_probability=1))
+    sent = asyncio.run(raw_get("/_health"))  # служебная ручка вне сбоев
+    assert sent[-1].get("more_body", False) is False
+    page = asyncio.run(
+        raw_get("/99999999")
+    )  # 404 с телом из нескольких байт тоже целый или короткий
+    assert page[0]["status"] == 404
+
+
+def test_truncation_off_by_default_leaves_segments_whole(client: TestClient) -> None:
+    path = segment_path()
+    sent = asyncio.run(raw_get(path))
+    assert sent[-1]["more_body"] is False
+    declared = int(dict(sent[0]["headers"])[b"content-length"])  # type: ignore[call-overload]
+    assert sum(len(m["body"]) for m in sent[1:]) == declared  # type: ignore[arg-type]
+
+
+def test_the_new_probabilities_are_bounded() -> None:
+    for name in ("truncate_probability", "ignore_range_probability"):
+        with pytest.raises(ValidationError):
+            ChaosConfig(**{name: 1.2})
+        with pytest.raises(ValidationError):
+            ChaosConfig(**{name: -0.5})

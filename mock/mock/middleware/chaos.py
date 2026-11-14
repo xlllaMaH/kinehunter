@@ -1,4 +1,4 @@
-"""Сбои мока для проверки агента: 429 с `Retry-After` (5.04), 5xx (5.05), задержки (5.06)."""
+"""Сбои мока для проверки агента: 429 (5.04), 5xx (5.05), задержки (5.06), обрывы (5.07)."""
 
 import asyncio
 import random
@@ -19,6 +19,8 @@ _EXEMPT_PREFIXES = ("/_admin", "/_health")
 _DEFAULT_SEED = 42
 # Медленное тело уходит кусками по 1/20 секунды отдачи: на скорости 20 КБ/с это куски по 1 КБ
 _SLOW_BODY_TICKS_PER_S = 20
+# В какой доле заявленной длины обрывается тело
+_TRUNCATE_RANGE = (0.1, 0.9)
 
 
 class RetryAfterFormat(StrEnum):
@@ -44,6 +46,10 @@ class ChaosConfig(BaseModel):
     # Медленная отдача тела успешного ответа: байт в секунду
     slow_body_probability: float = Field(default=0.0, ge=0, le=1)
     slow_body_bytes_per_s: int = Field(default=32 * 1024, ge=1)
+    # Обрыв посреди тела: уходит от 10% до 90% заявленной длины, потом соединение закрывается
+    truncate_probability: float = Field(default=0.0, ge=0, le=1)
+    # Сервер «не понял» Range: отвечает 200 и целым телом вместо 206
+    ignore_range_probability: float = Field(default=0.0, ge=0, le=1)
 
     @model_validator(mode="after")
     def _check_delay_range(self) -> Self:
@@ -68,6 +74,8 @@ class Plan:
     delay_s: float = 0.0
     fault: Fault | None = None
     body_bytes_per_s: int | None = None
+    truncate_fraction: float | None = None
+    ignore_range: bool = False
 
 
 class Chaos:
@@ -99,7 +107,7 @@ class Chaos:
         return probability > 0 and self._rng.random() < probability
 
     def roll(self) -> Plan:
-        """План запроса: задержка, затем 429, затем 5xx; медленное тело только без сбоя."""
+        """План запроса: задержка, затем 429, затем 5xx; остальное только без этих сбоев."""
         with self._lock:
             config = self._config
             delay_s = 0.0
@@ -112,7 +120,15 @@ class Chaos:
                 status = self._rng.choice(config.server_error_statuses)
                 return Plan(delay_s, Fault(status, HTTPStatus(status).phrase))
             slow = self._hit(config.slow_body_probability)
-            return Plan(delay_s, None, config.slow_body_bytes_per_s if slow else None)
+            cut = (
+                self._rng.uniform(*_TRUNCATE_RANGE)
+                if self._hit(config.truncate_probability)
+                else None
+            )
+            ignore_range = self._hit(config.ignore_range_probability)
+            return Plan(
+                delay_s, None, config.slow_body_bytes_per_s if slow else None, cut, ignore_range
+            )
 
 
 CHAOS = Chaos()
@@ -148,8 +164,38 @@ def throttled(send: Send, bytes_per_s: int) -> Send:
     return slow_send
 
 
+def truncated(send: Send, fraction: float) -> Send:
+    """`send`, который выпускает только `fraction` заявленной длины тела и не завершает ответ.
+
+    Ответ остаётся неполным: сервер закроет соединение, а клиент увидит обрыв посреди тела
+    (при этом uvicorn пишет в лог «returned without completing response»: так и задумано).
+    """
+    left: int | None = None
+
+    async def cut_send(message: Message) -> None:
+        nonlocal left
+        if message["type"] == "http.response.start":
+            sizes = [
+                int(v) for k, v in message.get("headers", []) if k.lower() == b"content-length"
+            ]
+            if sizes and sizes[0] >= 2:
+                left = max(1, min(sizes[0] - 1, int(sizes[0] * fraction)))
+            await send(message)
+            return
+        if message["type"] != "http.response.body" or left is None:
+            await send(message)
+            return
+        if left <= 0:
+            return  # уже оборвали: остальное молча отбрасываем
+        body = message.get("body", b"")[:left]
+        left -= len(body)
+        await send({"type": message["type"], "body": body, "more_body": True})
+
+    return cut_send
+
+
 class ChaosMiddleware:
-    """ASGI-middleware: запросы к сайту задерживаются, получают сбой или медленное тело."""
+    """ASGI-middleware: запросы к сайту задерживаются, получают сбой, медленное или рваное тело."""
 
     def __init__(self, app: ASGIApp) -> None:
         self.app = app
@@ -167,6 +213,11 @@ class ChaosMiddleware:
             )
             await response(scope, receive, send)
             return
+        if plan.truncate_fraction is not None:
+            send = truncated(send, plan.truncate_fraction)
         if plan.body_bytes_per_s is not None:
             send = throttled(send, plan.body_bytes_per_s)
+        if plan.ignore_range:
+            headers = [(k, v) for k, v in scope["headers"] if k.lower() != b"range"]
+            scope = {**scope, "headers": headers}
         await self.app(scope, receive, send)
