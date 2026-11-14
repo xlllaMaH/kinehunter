@@ -20,6 +20,8 @@ from urllib.parse import urljoin
 import httpx
 from shared.config import TargetNotAllowedError, check_target_url
 
+from agent.breaker import AgentStoppingError, Breaker
+
 logger = logging.getLogger("agent.target")
 
 REDIRECT_STATUSES = frozenset({301, 302, 303, 307, 308})
@@ -76,30 +78,55 @@ def make_http_client(
 
 
 class TargetClient:
-    def __init__(self, http: httpx.AsyncClient, *, limiter: Limiter | None = None) -> None:
+    def __init__(
+        self,
+        http: httpx.AsyncClient,
+        *,
+        limiter: Limiter | None = None,
+        breaker: Breaker | None = None,
+    ) -> None:
         self._http = http
         self._limiter = limiter
+        self._breaker = breaker  # аварийный стоп при серии 429 или 403 (настоящий сайт)
 
     async def aclose(self) -> None:
         await self._http.aclose()
 
-    async def _send(self, url: str) -> httpx.Response:
-        """Один запрос без чтения тела: проверка хоста, токен лимитера, отправка."""
+    async def _send(self, url: str, headers: dict[str, str] | None = None) -> httpx.Response:
+        """Один запрос без чтения тела: проверка хоста, аварийный стоп, токен лимитера, отправка."""
         check_target_url(url)  # TargetNotAllowedError: запрос не уходит
+        if self._breaker is not None:
+            try:
+                await self._breaker.before_request()
+            except AgentStoppingError as exc:
+                raise TargetUnavailableError("target unavailable: the agent is stopping") from exc
         if self._limiter is not None:
             await self._limiter.acquire()
         try:
-            request = self._http.build_request("GET", url)
-            return await self._http.send(request, stream=True)
+            request = self._http.build_request("GET", url, headers=headers)
+            response = await self._http.send(request, stream=True)
         except httpx.TransportError as exc:
+            self._report(None)
             raise TargetUnavailableError(f"target unavailable: {type(exc).__name__}") from exc
+        self._report(response.status_code)
+        return response
+
+    def _report(self, status: int | None) -> None:
+        """Итог запроса лимитеру (AIMD) и предохранителю, если они их принимают."""
+        report = getattr(self._limiter, "report", None)
+        if report is not None:
+            report(status)
+        if self._breaker is not None:
+            self._breaker.record(status)
 
     @asynccontextmanager
-    async def stream(self, url: str) -> AsyncIterator[httpx.Response]:
+    async def stream(
+        self, url: str, headers: dict[str, str] | None = None
+    ) -> AsyncIterator[httpx.Response]:
         """Ответ с телом потоком, после редиректов. Тело читает вызывающий (сегменты)."""
         current = url
         for _ in range(MAX_REDIRECTS + 1):
-            response = await self._send(current)
+            response = await self._send(current, headers)
             location = response.headers.get("location")
             if response.status_code in REDIRECT_STATUSES and location:
                 await response.aclose()

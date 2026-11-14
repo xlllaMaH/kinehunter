@@ -8,8 +8,10 @@ from contextlib import suppress
 
 import httpx
 from pydantic import ValidationError
+from shared.config import HARD_MAX_RPS, rps_ceiling
 
 from agent.blockproc import BlockContext
+from agent.breaker import Breaker
 from agent.client import CoordinatorClient
 from agent.config import AgentSettings, load_settings
 from agent.downloader import DownloadContext
@@ -85,8 +87,18 @@ async def serve(
         async def reregister() -> object:
             return await register(client, settings, stop, resources=collector.snapshot_async)
 
-        limiter = RateLimiter(lambda: state.rps_quota)
-        target = TargetClient(target_http or make_http_client(), limiter=limiter)
+        ceiling = rps_ceiling(settings.target_base_url)
+        limiter = RateLimiter(
+            lambda: state.rps_quota,
+            ceiling=ceiling,
+            adaptive=ceiling < HARD_MAX_RPS,  # AIMD только для настоящего сайта, не для мока
+        )
+        target = TargetClient(
+            target_http or make_http_client(),
+            limiter=limiter,
+            # аварийный стоп только для настоящего сайта: на моке 403 обычное дело
+            breaker=Breaker(stop) if ceiling < HARD_MAX_RPS else None,
+        )
         queue = DownloadQueue(settings.download_queue_limit)
         ctx = BlockContext(
             client=client,
@@ -103,6 +115,7 @@ async def serve(
             limiter=limiter,
             storage=settings.storage_path,
             stop=stop,
+            max_height=settings.download_max_height,
         )
         refused: RegistrationRefusedError | None = None
         try:
