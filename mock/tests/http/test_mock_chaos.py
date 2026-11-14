@@ -128,3 +128,63 @@ def test_reset_turns_the_chaos_off(client: TestClient) -> None:
 def test_a_probability_outside_zero_and_one_is_refused(probability: float) -> None:
     with pytest.raises(ValidationError):
         ChaosConfig(rate_limit_probability=probability)
+
+
+# --- 5xx (5.05) -----------------------------------------------------------------------------
+
+
+def broken(probability: float = 1.0, **kwargs: object) -> None:
+    CHAOS.configure(ChaosConfig(server_error_probability=probability, **kwargs))  # type: ignore[arg-type]
+
+
+def test_server_errors_come_from_the_default_trio(client: TestClient) -> None:
+    broken()
+    responses = [client.get("/99999999") for _ in range(120)]
+    assert {r.status_code for r in responses} == {500, 502, 503}
+    assert all("Retry-After" not in r.headers for r in responses)
+    assert {r.text for r in responses} == {
+        "Internal Server Error",
+        "Bad Gateway",
+        "Service Unavailable",
+    }
+
+
+def test_the_set_of_statuses_can_be_narrowed(client: TestClient) -> None:
+    broken(server_error_statuses=[503])
+    assert {client.get("/99999999").status_code for _ in range(20)} == {503}
+
+
+def test_the_probability_of_5xx_is_a_share_of_requests(client: TestClient) -> None:
+    broken(0.3)
+    statuses = [client.get("/99999999").status_code for _ in range(300)]
+    failed = sum(s >= 500 for s in statuses)
+    assert 60 <= failed <= 120
+    assert set(statuses) <= {404, 500, 502, 503}
+
+
+def test_429_and_5xx_can_work_together_and_429_is_checked_first(client: TestClient) -> None:
+    CHAOS.configure(ChaosConfig(rate_limit_probability=0.4, server_error_probability=1.0))
+    statuses = [client.get("/99999999").status_code for _ in range(200)]
+    assert 429 in statuses
+    assert set(statuses) <= {429, 500, 502, 503}  # 404 не бывает: 5xx сработал бы всегда
+    assert 50 <= statuses.count(429) <= 110
+
+
+def test_a_5xx_is_counted_in_the_stats_and_exempt_paths_stay_healthy(client: TestClient) -> None:
+    video_id = found_id()
+    broken(server_error_statuses=[502])
+    client.get(f"/{video_id}/master.m3u8")
+    assert STATS.snapshot()["ids"][str(video_id)]["manifest"] == {"502": 1}  # type: ignore[index]
+    assert client.get("/_health").status_code == 200
+    assert client.get("/_admin/stats").status_code == 200
+
+
+@pytest.mark.parametrize("statuses", [[], [404], [600], [500, 429]])
+def test_wrong_5xx_statuses_are_refused(statuses: list[int]) -> None:
+    with pytest.raises(ValidationError):
+        ChaosConfig(server_error_statuses=statuses)
+
+
+def test_a_probability_of_5xx_outside_zero_and_one_is_refused() -> None:
+    with pytest.raises(ValidationError):
+        ChaosConfig(server_error_probability=1.5)
