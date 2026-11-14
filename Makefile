@@ -1,10 +1,10 @@
 SHELL := bash
 .DEFAULT_GOAL := help
 
-.PHONY: help install up down logs lint fmt test migrate seed job e2e
+.PHONY: help install up down logs lint fmt test migrate seed job e2e stop-worker-02 start-worker-02
 
 help: ## Показать список команд
-	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  make %-10s %s\n", $$1, $$2}'
+	@grep -E '^[a-z0-9-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  make %-16s %s\n", $$1, $$2}'
 
 .env:
 	cp .env.example .env
@@ -44,6 +44,12 @@ seed: .env ## Создать роли, admin и агентов из stand.yaml (
 
 e2e: .env ## Итоговая проверка MVP-1 против поднятого стенда (make up && make seed)
 	set -a && . ./.env && set +a && cd coordinator && uv run python ../scripts/e2e_mvp1.py
+
+stop-worker-02: ## Обрушить worker-02 как отказ: SIGKILL без последнего progress, блок вернётся по истечении аренды
+	docker compose kill worker-02
+
+start-worker-02: .env ## Вернуть worker-02 после отказа (данные его тома сохраняются)
+	docker compose up -d --wait worker-02
 
 job: .env ## Создать задание и блоки (временно): make job ARGS="--range [0,999]"
 	set -a && . ./.env && set +a && cd coordinator && uv run python ../scripts/create_job.py $(ARGS)

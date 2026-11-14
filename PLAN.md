@@ -463,7 +463,7 @@ SIGTERM: перестать брать новое, отправить после
 
 - [x] **5.01** worker-01…03 в compose из одного образа: threads 16 / 32 / 64, разные `cpus` и `mem_limit`
 - [x] **5.02** Отдельный volume у каждого, у worker-03 — tmpfs 500 МБ
-- [ ] **5.03** `make stop-worker-02` / `make start-worker-02`
+- [x] **5.03** `make stop-worker-02` / `make start-worker-02`
 
 **Мок v2: сбои**
 
