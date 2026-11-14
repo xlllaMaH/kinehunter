@@ -1,5 +1,23 @@
 name: video-discovery
 
+x-agent: &agent
+  image: video-discovery-agent
+  depends_on:
+    coordinator:
+      condition: service_healthy
+    mock:
+      condition: service_healthy
+
+x-agent-env: &agent-env
+  COORDINATOR_URL: http://coordinator:8000
+  STORAGE_PATH: /data
+  AGENT_ENROLLMENT_KEY: ${AGENT_ENROLLMENT_KEY:?задай AGENT_ENROLLMENT_KEY в .env}
+  # По умолчанию агент ходит только на мок. Для настоящего сайта задай в .env оба значения
+  # (см. .env.example); потолок 50 RPS для не-мока зашит в код (shared.config.rps_ceiling).
+  TARGET_BASE_URL: ${TARGET_BASE_URL:-http://mock:8001}
+  ALLOWED_TARGET_HOSTS: ${ALLOWED_TARGET_HOSTS:-mock}
+  DOWNLOAD_MAX_HEIGHT: ${DOWNLOAD_MAX_HEIGHT:-1080}
+
 services:
   postgres:
     image: postgres:16
@@ -83,35 +101,21 @@ services:
 
   # Три агента из одного образа (значения из stand.yaml). Образ собирает worker-01, остальные его берут.
   worker-01:
-    &agent
-    image: video-discovery-agent
+    <<: *agent
     build:
       context: .
       dockerfile: agent/Dockerfile
     cpus: 0.5
     mem_limit: 256m
-    environment: &agent-env
+    environment:
+      <<: *agent-env
       WORKER_NAME: worker-01
-      COORDINATOR_URL: http://coordinator:8000
       THREADS: 16
-      STORAGE_PATH: /data
-      AGENT_ENROLLMENT_KEY: ${AGENT_ENROLLMENT_KEY:?задай AGENT_ENROLLMENT_KEY в .env}
-      # По умолчанию агент ходит только на мок. Для настоящего сайта задай в .env оба значения
-      # (см. .env.example); потолок 50 RPS для не-мока зашит в код (shared.config.rps_ceiling).
-      TARGET_BASE_URL: ${TARGET_BASE_URL:-http://mock:8001}
-      ALLOWED_TARGET_HOSTS: ${ALLOWED_TARGET_HOSTS:-mock}
-      DOWNLOAD_MAX_HEIGHT: ${DOWNLOAD_MAX_HEIGHT:-1080}
     volumes:
       - worker-01-data:/data
-    depends_on: &agent-deps
-      coordinator:
-        condition: service_healthy
-      mock:
-        condition: service_healthy
 
   worker-02:
     <<: *agent
-    build: !reset null
     cpus: 1
     mem_limit: 512m
     environment:
@@ -123,18 +127,17 @@ services:
 
   worker-03:
     <<: *agent
-    build: !reset null
     cpus: 2
     mem_limit: 1g
     environment:
       <<: *agent-env
       WORKER_NAME: worker-03
       THREADS: 64
-    volumes:
-      - worker-03-data:/data
+    # Хранилище в памяти на 500 МБ: для проверки «кончилось место» (5.30); mode даёт писать не-root агенту
+    tmpfs:
+      - /data:size=500m,mode=1777
 
 volumes:
   postgres-data:
   worker-01-data:
   worker-02-data:
-  worker-03-data:
