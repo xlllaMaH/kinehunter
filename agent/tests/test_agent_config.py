@@ -15,7 +15,13 @@ ENV = {
 
 @pytest.fixture(autouse=True)
 def clean_env(monkeypatch: pytest.MonkeyPatch) -> None:
-    for name in (*ENV, "TARGET_BASE_URL", "LOG_LEVEL", "ALLOWED_TARGET_HOSTS"):
+    for name in (
+        *ENV,
+        "TARGET_BASE_URL",
+        "LOG_LEVEL",
+        "ALLOWED_TARGET_HOSTS",
+        "DOWNLOAD_MAX_HEIGHT",
+    ):
         monkeypatch.delenv(name, raising=False)
 
 
@@ -112,3 +118,16 @@ def test_the_log_level_is_normalised_and_checked(monkeypatch: pytest.MonkeyPatch
     assert make(monkeypatch, LOG_LEVEL="debug").log_level == "DEBUG"
     with pytest.raises(ValidationError):
         make(monkeypatch, LOG_LEVEL="chatty")
+
+
+def test_the_quality_cap_defaults_to_1080_and_is_read_from_the_environment(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    assert make(monkeypatch).download_max_height == 1080
+    assert make(monkeypatch, DOWNLOAD_MAX_HEIGHT="720").download_max_height == 720
+
+
+@pytest.mark.parametrize("value", ["10", "0", "abc", "100000"])
+def test_a_quality_cap_out_of_range_is_refused(monkeypatch: pytest.MonkeyPatch, value: str) -> None:
+    with pytest.raises(ValidationError):
+        make(monkeypatch, DOWNLOAD_MAX_HEIGHT=value)

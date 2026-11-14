@@ -113,3 +113,8 @@ def test_retry_after_as_a_date_is_converted_to_seconds_from_now() -> None:
 @pytest.mark.parametrize("value", [None, "", "  ", "soon", "-5", "1.5", "٣", "Mon, 99 Foo 2026"])
 def test_a_garbled_retry_after_is_ignored(value: str | None) -> None:
     assert parse_retry_after(value) is None
+
+
+def test_the_real_site_answers_a_missing_id_with_a_plain_404_text() -> None:
+    verdict = classify_manifest(response(404, "404 page not found\n"))
+    assert verdict == Verdict(ItemStatus.NOT_FOUND, 404)

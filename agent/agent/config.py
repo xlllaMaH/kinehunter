@@ -20,6 +20,7 @@ class AgentSettings(BaseSettings):
     target_base_url: str = "http://mock:8001"
     download_workers: int = Field(default=2, gt=0, le=64)
     download_queue_limit: int = Field(default=200, gt=0, le=100_000)
+    download_max_height: int = Field(default=1080, ge=144, le=4320)
     log_level: str = "INFO"
 
     @field_validator("worker_name")

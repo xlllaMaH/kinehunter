@@ -160,3 +160,14 @@ def test_hostile_pages_are_parsed_in_linear_time(name: str) -> None:
     started = time.perf_counter()
     extract_page(page, PAGE_URL)
     assert time.perf_counter() - started < 1.0
+
+
+def test_a_page_on_the_real_host_gives_an_absolute_manifest_link() -> None:
+    real_uuid = "581c9f06-99b6-4506-be1b-d1af9a1c86ad"
+    page = (
+        "<html><head><title>Тест: пример</title></head><body>"
+        f'<script>var s = "https://kinescope.io/{real_uuid}/master.m3u8";</script></body></html>'
+    )
+    info = extract_page(page, "https://kinescope.io/aBcDeFgHiJkLmNoPqRsTuV")
+    assert info.title == "Тест: пример"
+    assert info.manifest_url == f"https://kinescope.io/{real_uuid}/master.m3u8"
