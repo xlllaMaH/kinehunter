@@ -2,6 +2,9 @@ name: video-discovery
 
 x-agent: &agent
   image: video-discovery-agent
+  # SIGTERM: агент доделывает идущие запросы и отправляет последний progress (5.24); по умолчанию
+  # Docker ждёт 10 с и затем убивает, а при тяжёлой остановке (склейка ffmpeg) этого может не хватить
+  stop_grace_period: 30s
   depends_on:
     coordinator:
       condition: service_healthy
