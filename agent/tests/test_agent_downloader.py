@@ -364,3 +364,19 @@ def test_an_old_file_with_a_changed_content_is_not_trusted(tmp_path: Path) -> No
     paths.video.write_bytes(BODY + b"x")
     assert existing_file(paths) is None
     assert hash_file(paths.video)[0] == len(BODY) + 1
+
+
+# --- формула паузы повторов (5.19) ----------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("attempt", "low", "high"),
+    [(0, 0.5, 0.625), (1, 1.0, 1.25), (3, 4.0, 5.0), (6, 30.0, 37.5), (30, 30.0, 37.5)],
+)
+def test_the_download_backoff_doubles_with_jitter_and_stops_at_the_cap(
+    tmp_path: Path, attempt: int, low: float, high: float
+) -> None:
+    h = Harness(tmp_path)
+    delays = {h.ctx.backoff(attempt) for _ in range(40)}
+    assert all(low <= d <= high for d in delays)
+    assert len(delays) > 1
