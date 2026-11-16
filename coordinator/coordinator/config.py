@@ -40,6 +40,11 @@ class Settings(BaseSettings):
     reaper_interval_s: float = Field(default=5.0, gt=0)
     worker_offline_after_missed: int = Field(default=2, ge=1)
     download_stale_s: float = Field(default=60.0, gt=0)
+    # Сколько раз потерянную загрузку элемента пробуют снова, прежде чем элемент станет failed
+    download_max_attempts: int = Field(default=3, ge=1)
+    # `found` старше этого срока считается брошенным и раздаётся агентам (5.16a); раньше его ещё
+    # держит в очереди нашедший агент (файлы по 1 ГБ в очереди ждут минуты)
+    orphan_found_after_s: float = Field(default=300.0, gt=0)
     # Первый проход после старта координатора откладывается: пока он был недоступен, агенты не
     # могли прислать heartbeat, и их аренды выглядят истёкшими. Живые агенты успеют их продлить.
     reaper_startup_grace_s: float = Field(default=15.0, ge=0)

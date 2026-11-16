@@ -23,7 +23,7 @@ from shared.statuses import ChunkStatus, ItemStatus, JobStatus
 from sqlalchemy import text
 
 sys.path.insert(0, str(Path(__file__).parent))
-from coordinator.domain.ranges import parse_range  # noqa: E402
+from coordinator.domain.ranges import IdRange, parse_range  # noqa: E402
 from create_job import create_job  # noqa: E402
 
 logger = logging.getLogger("e2e")
@@ -37,8 +37,18 @@ UNFINISHED = (ItemStatus.FOUND, ItemStatus.DOWNLOAD_QUEUED, ItemStatus.DOWNLOADI
 WORKERS = ("worker-01", "worker-02", "worker-03")
 
 
-def disk_files() -> tuple[dict[str, str], list[str]]:
-    """(путь → sha256 для video.mp4, лишние файлы) в хранилищах всех агентов вместе."""
+def _in_range(path: str, id_range: IdRange) -> bool:
+    """Путь вида `{корзина}/{id}/файл` относится к id нашего диапазона (чужие прогоны не мешают)."""
+    parts = path.split("/")
+    return len(parts) >= 3 and parts[1].isdigit() and int(parts[1]) in id_range
+
+
+def disk_files(id_range: IdRange) -> tuple[dict[str, str], list[str]]:
+    """(путь → sha256 для video.mp4, лишние файлы) в хранилищах всех агентов вместе.
+
+    Учитываются только файлы id из `id_range`: на дисках остаётся то, что скачали прежние
+    запуски и ручные проверки.
+    """
     command = (
         "cd /data && find . -type f -name video.mp4 -exec sha256sum {} + ; "
         "echo ---; find . -type f ! -name video.mp4 ! -name metadata.json"
@@ -55,8 +65,13 @@ def disk_files() -> tuple[dict[str, str], list[str]]:
         good, _, extra = out.partition("---\n")
         for line in good.splitlines():
             sha, _, path = line.partition("  ")
-            files[path.removeprefix("./")] = sha
-        extras += [p.removeprefix("./") for p in extra.splitlines() if p]
+            if _in_range(path.removeprefix("./"), id_range):
+                files[path.removeprefix("./")] = sha
+        extras += [
+            p.removeprefix("./")
+            for p in extra.splitlines()
+            if p and _in_range(p.removeprefix("./"), id_range)
+        ]
     return files, extras
 
 
@@ -109,7 +124,7 @@ async def main() -> int:
                 )
             ).all()
         by_id = {r.external_id: r for r in rows}
-        disk, extra = disk_files()
+        disk, extra = disk_files(parse_range(RANGE))
         problems += [f"unexpected file on disk: {p}" for p in extra]
 
         found = 0

@@ -109,6 +109,16 @@ async def test_every_call_uses_the_bearer_token_and_the_agent_path() -> None:
         "complete": {"ok": True},
         "fail": {"ok": True},
         "downloads/claim": {"granted": True, "download_id": 3},
+        "downloads/queued": {
+            "items": [
+                {
+                    "item_id": 4,
+                    "external_id": 77,
+                    "manifest_url": "http://mock:8001/77/master.m3u8",
+                    "title": "T",
+                }
+            ]
+        },
         "downloads/done": {"ok": True},
     }
 
@@ -128,6 +138,8 @@ async def test_every_call_uses_the_bearer_token_and_the_agent_path() -> None:
     assert (await client.fail(9, "disk full")).ok
     claim = await client.claim_download(2)
     assert claim.granted and claim.download_id == 3
+    queued = await client.queued_downloads(5)
+    assert [(i.item_id, i.external_id, i.title) for i in queued.items] == [(4, 77, "T")]
     assert (await client.download_done(3, "a/b.mp4", 10, "a" * 64)).ok
     assert [r.url.path.removeprefix("/api/workers/7/") for r in rec.requests] == list(answers)
     assert all(r.headers["authorization"] == f"Bearer {TOKEN}" for r in rec.requests)

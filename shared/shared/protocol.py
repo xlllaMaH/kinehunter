@@ -224,6 +224,23 @@ class DownloadClaimResponse(ProtocolModel):
         return self
 
 
+class QueuedDownloadsRequest(AgentRequest):
+    """Агент без дела просит скачать то, что осталось без хозяина (5.16a)."""
+
+    limit: Annotated[int, Field(ge=1, le=50)] = 10
+
+
+class QueuedDownload(ProtocolModel):
+    item_id: Annotated[int, Field(ge=0)]
+    external_id: Annotated[int, Field(ge=0)]
+    manifest_url: Annotated[CleanLine, Field(max_length=2048)]  # откуда качать (из метаданных)
+    title: Annotated[CleanLine, Field(max_length=2000)] | None = None
+
+
+class QueuedDownloadsResponse(ProtocolModel):
+    items: list[QueuedDownload] = Field(default_factory=list)
+
+
 class DownloadDoneRequest(AgentRequest):
     download_id: int
     path: Annotated[CleanLine, Field(min_length=1, max_length=4096)]

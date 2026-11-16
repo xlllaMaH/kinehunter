@@ -19,6 +19,9 @@ from shared.protocol import (
     OkResponse,
     ProgressRequest,
     ProgressResponse,
+    QueuedDownload,
+    QueuedDownloadsRequest,
+    QueuedDownloadsResponse,
     RegisterRequest,
     RegisterResponse,
 )
@@ -255,6 +258,37 @@ async def fail(
         details={"outcome": closed.outcome.value, "attempt": closed.chunk.attempt},
     )
     return OkResponse()
+
+
+@agent_router.post("/{worker_id}/downloads/queued", response_model=QueuedDownloadsResponse)
+async def queued_downloads(
+    body: QueuedDownloadsRequest, request: Request, session: SessionDep, worker: CurrentWorker
+) -> QueuedDownloadsResponse:
+    """Что скачать агенту без дела: видео, оставшиеся без хозяина (5.16a).
+
+    Это элементы, чью загрузку потерял reaper, и найденные, но давно не тронутые. Агент ставит их
+    в свою очередь и идёт обычным путём (claim, скачивание, done). Агенту, у которого мало места
+    или которого отключили, ничего не выдаётся. Один элемент могут получить двое, лишнего
+    скачивания это не даст: `claim` пропустит только одного.
+    """
+    settings: Settings = request.app.state.settings
+    low_disk = worker.disk_free is not None and worker.disk_free < settings.min_free_bytes
+    if worker.status is WorkerStatus.DISABLED or low_disk:
+        return QueuedDownloadsResponse()
+    found = await downloads.orphans(
+        session, limit=body.limit, found_older_than_s=settings.orphan_found_after_s
+    )
+    return QueuedDownloadsResponse(
+        items=[
+            QueuedDownload(
+                item_id=o.item_id,
+                external_id=o.external_id,
+                manifest_url=o.manifest_url,
+                title=o.title,
+            )
+            for o in found
+        ]
+    )
 
 
 @agent_router.post("/{worker_id}/downloads/claim", response_model=DownloadClaimResponse)

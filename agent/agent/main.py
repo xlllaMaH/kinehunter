@@ -18,6 +18,7 @@ from agent.downloader import DownloadContext
 from agent.downloadloop import active_downloads, download_loop
 from agent.downloadq import DownloadQueue
 from agent.heartbeat import AgentState, heartbeat_loop
+from agent.pickup import pickup_loop
 from agent.ratelimit import RateLimiter
 from agent.registration import RegistrationRefusedError, register
 from agent.resources import ResourceCollector
@@ -137,6 +138,16 @@ async def serve(
                 group.create_task(work_loop(client, ctx, state, stop))
                 for _ in range(settings.download_workers):
                     group.create_task(download_loop(download_ctx, queue))
+                group.create_task(
+                    pickup_loop(
+                        client,
+                        queue,
+                        stop,
+                        workers=settings.download_workers,
+                        active=lambda: len(download_ctx.progress),
+                        interval_s=settings.pickup_interval_s,
+                    )
+                )
         except* RegistrationRefusedError as group_error:
             refused = group_error.exceptions[0]  # type: ignore[assignment]
         finally:

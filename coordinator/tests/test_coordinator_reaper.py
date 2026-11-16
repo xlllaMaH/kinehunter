@@ -294,7 +294,7 @@ async def test_a_download_that_nobody_reports_becomes_failed_and_the_item_is_req
     assert granted.download_id is not None
     await age_download(session, granted.download_id, 120)
 
-    lost = await downloads.fail_stale(session, stale_for_s=60)
+    lost = await downloads.fail_stale(session, stale_for_s=60, max_attempts=3)
     assert lost == [(granted.download_id, item, worker)]
     assert await scalar(session, "SELECT status FROM downloads") == DownloadStatus.FAILED.value
     assert (
@@ -305,7 +305,7 @@ async def test_a_download_that_nobody_reports_becomes_failed_and_the_item_is_req
 async def test_a_fresh_download_is_not_touched(session: AsyncSession) -> None:
     item, worker = await make_item(session), await make_worker(session, "w")
     await downloads.claim(session, item_id=item, worker_id=worker)
-    assert await downloads.fail_stale(session, stale_for_s=60) == []
+    assert await downloads.fail_stale(session, stale_for_s=60, max_attempts=3) == []
     assert await scalar(session, "SELECT status FROM downloads") == "downloading"
 
 
@@ -318,7 +318,7 @@ async def test_a_heartbeat_report_keeps_a_download_alive_and_records_progress(
     await age_download(session, granted.download_id, 120)
 
     assert await downloads.touch_active(session, worker_id=worker, reported=[(item, 5000)]) == 1
-    assert await downloads.fail_stale(session, stale_for_s=60) == []
+    assert await downloads.fail_stale(session, stale_for_s=60, max_attempts=3) == []
     assert await scalar(session, "SELECT bytes_done FROM downloads") == 5000
     # прогресс не откатывается назад, даже если пришёл меньший (запоздавший) отчёт
     await downloads.touch_active(session, worker_id=worker, reported=[(item, 100)])
@@ -335,7 +335,7 @@ async def test_a_report_from_another_agent_or_for_a_finished_download_changes_no
     await age_download(session, granted.download_id, 120)
     assert await downloads.touch_active(session, worker_id=other, reported=[(item, 1)]) == 0
     assert await downloads.touch_active(session, worker_id=owner, reported=[(999_999, 1)]) == 0
-    assert len(await downloads.fail_stale(session, stale_for_s=60)) == 1
+    assert len(await downloads.fail_stale(session, stale_for_s=60, max_attempts=3)) == 1
     assert await downloads.touch_active(session, worker_id=owner, reported=[(item, 1)]) == 0
 
 
@@ -347,7 +347,7 @@ async def test_after_a_lost_download_another_agent_can_take_the_file(
     first = await downloads.claim(session, item_id=item, worker_id=old)
     assert first.download_id is not None
     await age_download(session, first.download_id, 120)
-    await downloads.fail_stale(session, stale_for_s=60)
+    await downloads.fail_stale(session, stale_for_s=60, max_attempts=3)
 
     second = await downloads.claim(session, item_id=item, worker_id=new)
     assert second.outcome is ClaimOutcome.GRANTED

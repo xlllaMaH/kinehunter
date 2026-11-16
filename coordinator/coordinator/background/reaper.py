@@ -84,7 +84,11 @@ async def reap(session: AsyncSession, settings: Settings) -> ReapResult:
             message="lease expired",
         )
 
-    lost = await downloads.fail_stale(session, stale_for_s=settings.download_stale_s)
+    lost = await downloads.fail_stale(
+        session,
+        stale_for_s=settings.download_stale_s,
+        max_attempts=settings.download_max_attempts,
+    )
     for download_id, item_id, worker_id in lost:
         await events.record(
             session,
