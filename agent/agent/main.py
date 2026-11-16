@@ -21,7 +21,7 @@ from agent.heartbeat import AgentState, heartbeat_loop
 from agent.pickup import pickup_loop
 from agent.ratelimit import RateLimiter, ShareLimiter
 from agent.registration import RegistrationRefusedError, register
-from agent.resources import ResourceCollector
+from agent.resources import DiskGuard, ResourceCollector
 from agent.runtime import until_stopped
 from agent.storage import cleanup_partials
 from agent.target import TargetClient, make_http_client
@@ -95,6 +95,7 @@ async def serve(
     try:
         client = CoordinatorClient(http, enrollment_key=settings.enrollment_key.get_secret_value())
         collector = ResourceCollector(settings.storage_path)
+        disk_guard = DiskGuard(settings.storage_path, settings.min_free_space_mb * 1024 * 1024)
         registered = await until_stopped(
             register(client, settings, stop, resources=collector.snapshot_async), stop
         )
@@ -149,7 +150,9 @@ async def serve(
                         reregister=reregister,
                     )
                 )
-                group.create_task(work_loop(client, ctx, state, stop))
+                group.create_task(
+                    work_loop(client, ctx, state, stop, disk_is_low=disk_guard.is_low_async)
+                )
                 for _ in range(settings.download_workers):
                     group.create_task(download_loop(download_ctx, queue))
                 group.create_task(

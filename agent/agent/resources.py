@@ -108,3 +108,31 @@ class ResourceCollector:
     async def snapshot_async(self) -> ResourceSnapshot:
         """Снимок в потоке: чтение системных счётчиков не должно тормозить цикл событий."""
         return await asyncio.to_thread(self.snapshot)
+
+
+class DiskGuard:
+    """Хватает ли места под новые файлы: свободно не меньше порога (5.22).
+
+    Координатор тоже не выдаёт блок агенту с малым местом (5.14), но он знает о диске по прошлому
+    heartbeat. Агент смотрит на диск сам прямо перед очередным блоком. Если место определить не
+    удалось, считаем, что его хватает: сбой метрики не должен останавливать работу.
+    """
+
+    def __init__(self, storage_path: Path, min_free_bytes: int) -> None:
+        self._storage_path = storage_path
+        self._min_free = min_free_bytes
+
+    @property
+    def min_free_bytes(self) -> int:
+        return self._min_free
+
+    def free_bytes(self) -> int | None:
+        usage = _safe(lambda: psutil.disk_usage(str(_existing_parent(self._storage_path))))
+        return None if usage is None else usage.free
+
+    def is_low(self) -> bool:
+        free = self.free_bytes()
+        return free is not None and free < self._min_free
+
+    async def is_low_async(self) -> bool:
+        return await asyncio.to_thread(self.is_low)

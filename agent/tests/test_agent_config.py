@@ -22,6 +22,7 @@ def clean_env(monkeypatch: pytest.MonkeyPatch) -> None:
         "ALLOWED_TARGET_HOSTS",
         "DOWNLOAD_MAX_HEIGHT",
         "DOWNLOAD_RPS_SHARE",
+        "MIN_FREE_SPACE_MB",
     ):
         monkeypatch.delenv(name, raising=False)
 
@@ -142,3 +143,12 @@ def test_the_files_share_of_the_rate_defaults_to_a_third_and_is_bounded(
     for bad in ("0", "1.5", "-1"):
         with pytest.raises(ValidationError):
             make(monkeypatch, DOWNLOAD_RPS_SHARE=bad)
+
+
+def test_the_free_space_threshold_defaults_to_a_gigabyte_and_is_not_negative(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    assert make(monkeypatch).min_free_space_mb == 1024
+    assert make(monkeypatch, MIN_FREE_SPACE_MB="100").min_free_space_mb == 100
+    with pytest.raises(ValidationError):
+        make(monkeypatch, MIN_FREE_SPACE_MB="-1")
