@@ -192,6 +192,115 @@ async def all_agents_work(stand: Stand) -> list[str]:
     return problems
 
 
+# --- 5.27 ---------------------------------------------------------------------------------
+
+
+async def wait_for_chunk(
+    stand: Stand, job: int, worker: str, *, progressed: int, within_s: float
+) -> Any:
+    """Блок задания, который держит `worker` и уже прошёл не меньше `progressed` id."""
+    deadline = time.monotonic() + within_s
+    while time.monotonic() < deadline:
+        rows = await stand.rows(
+            "SELECT c.id, c.start, c.next_id FROM range_chunks c "
+            "JOIN workers w ON w.id = c.leased_by "
+            "WHERE c.job_id = :j AND c.status = 'leased' AND w.name = :w "
+            "AND c.next_id >= c.start + :p ORDER BY c.id LIMIT 1",
+            j=job,
+            w=worker,
+            p=progressed,
+        )
+        if rows:
+            return rows[0]
+        await asyncio.sleep(1)
+    raise TimeoutError(f"{worker} never held a block with {progressed} ids done")
+
+
+def manifest_requests(stats: dict[str, Any], external_id: int) -> int:
+    """Сколько раз мок получил запрос манифеста этого id (всех статусов)."""
+    kinds = stats["ids"].get(str(external_id), {})
+    return sum(kinds.get("manifest", {}).values())
+
+
+def was_downloaded(stats: dict[str, Any], external_id: int) -> bool:
+    """Видео скачивалось (хоть раз просили медиаплейлист): манифест у него запрашивали и при
+    скачивании, поэтому по числу запросов манифеста проверки id для него не посчитать."""
+    return "media_playlist" in stats["ids"].get(str(external_id), {})
+
+
+@scenario("kill-agent", "5.27")
+async def kill_agent(stand: Stand) -> list[str]:
+    """Убили агента посреди блока: блок заканчивает другой, проверенное заново не проверяется."""
+    start, end = 3_000_000, 3_002_999
+    job = await stand.new_job(start, end, chunk_size=1000, name="e2e2 kill agent")
+    victim = await wait_for_chunk(stand, job, "worker-02", progressed=60, within_s=120)
+    boundary = victim.next_id
+    logger.info("  killing worker-02 in block %d at id %d", victim.id, boundary)
+    await stand.compose("kill", "worker-02")
+    try:
+        await stand.wait_job_done(job, within_s=480)
+    finally:
+        await stand.compose("up", "-d", "--wait", "worker-02")
+
+    problems: list[str] = []
+    block = (
+        await stand.rows(
+            "SELECT c.status, c.attempt, w.name FROM range_chunks c "
+            "LEFT JOIN workers w ON w.id = c.leased_by WHERE c.id = :c",
+            c=victim.id,
+        )
+    )[0]
+    logger.info(
+        "  the block ended as %s by %s, attempt %d", block.status, block.name, block.attempt
+    )
+    if block.status != "done" or block.name == "worker-02":
+        problems.append(f"the block was not finished by another agent: {tuple(block)}")
+    if block.attempt < 2:
+        problems.append("the block was never handed over (attempt < 2)")
+
+    stats = await stand.stats()
+    plain = [i for i in range(start, end + 1) if not was_downloaded(stats, i)]
+    before = [i for i in plain if victim.start <= i < boundary and manifest_requests(stats, i) != 1]
+    if before:
+        problems.append(
+            f"{len(before)} ids before the saved boundary were not checked exactly once"
+        )
+    too_many = [i for i in plain if manifest_requests(stats, i) > 2]
+    if too_many:
+        problems.append(f"{len(too_many)} ids were requested more than twice")
+        for i in too_many[:5]:
+            by_worker = {
+                name: sum(part["ids"].get(str(i), {}).get("manifest", {}).values())
+                for name, part in stats["workers"].items()
+            }
+            logger.info("  id %d requested by %s (statuses %s)", i, by_worker, stats["ids"][str(i)])
+        attempts = await stand.rows(
+            "SELECT c.id, c.start, c.attempt, w.name FROM range_chunks c "
+            "LEFT JOIN workers w ON w.id = c.leased_by WHERE c.job_id = :j ORDER BY c.id",
+            j=job,
+        )
+        logger.info("  blocks: %s", [tuple(r) for r in attempts])
+    redone = sum(1 for i in plain if i >= boundary and manifest_requests(stats, i) == 2)
+    logger.info("  ids checked twice (the window after the last progress): %d", redone)
+
+    never = [i for i in range(start, end + 1) if manifest_requests(stats, i) == 0]
+    if never:
+        problems.append(f"{len(never)} ids were never checked")
+    failed = await stand.scalar(
+        "SELECT count(*) FROM items WHERE job_id = :j AND status = 'failed'", j=job
+    )
+    if failed:
+        problems.append(f"{failed} items ended as failed")
+    doubles = await stand.scalar(
+        "SELECT count(*) FROM (SELECT d.item_id FROM downloads d JOIN items i ON i.id = d.item_id "
+        "WHERE i.job_id = :j AND d.status = 'completed' GROUP BY d.item_id HAVING count(*) > 1) t",
+        j=job,
+    )
+    if doubles:
+        problems.append(f"{doubles} videos were downloaded more than once")
+    return problems
+
+
 # --- запуск ---------------------------------------------------------------------------------
 
 
