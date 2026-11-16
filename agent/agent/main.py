@@ -51,6 +51,15 @@ def install_stop_handlers(stop: asyncio.Event) -> None:
             loop.add_signal_handler(sig, stop.set)
 
 
+def make_limiter(state: AgentState, ceiling: float) -> RateLimiter:
+    """Лимитер цели: квота координатора и потолок, а поверх них AIMD (5.18).
+
+    Темп режется вдвое на 429, 5xx и обрывах и плавно растёт, пока цель отвечает. Так агент
+    реагирует на перегрузку и настоящего сайта, и мока (сценарий `rate_limit_storm`).
+    """
+    return RateLimiter(lambda: state.rps_quota, ceiling=ceiling, adaptive=True)
+
+
 async def serve(
     settings: AgentSettings,
     stop: asyncio.Event,
@@ -89,11 +98,7 @@ async def serve(
             return await register(client, settings, stop, resources=collector.snapshot_async)
 
         ceiling = rps_ceiling(settings.target_base_url)
-        limiter = RateLimiter(
-            lambda: state.rps_quota,
-            ceiling=ceiling,
-            adaptive=ceiling < HARD_MAX_RPS,  # AIMD только для настоящего сайта, не для мока
-        )
+        limiter = make_limiter(state, ceiling)
         http_target = target_http or make_http_client(
             # имя агента получает только мок (учёт запросов по агентам), настоящий сайт нет
             worker_id=settings.worker_name if is_mock_target(settings.target_base_url) else None

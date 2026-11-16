@@ -108,3 +108,32 @@ def test_a_forbidden_target_stops_the_agent_before_it_starts() -> None:
     assert result.returncode == 2
     assert "TARGET_BASE_URL" in result.stderr
     assert SECRET not in result.stderr
+
+
+# --- лимитер цели (5.18) --------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("target", ["http://mock:8001", "https://kinescope.io"])
+def test_the_limiter_slows_down_on_overload_for_the_mock_and_the_real_site(target: str) -> None:
+    from agent.heartbeat import AgentState
+    from agent.main import make_limiter
+    from shared.config import rps_ceiling
+
+    state = AgentState(threads=16, rps_quota=40.0)
+    limiter = make_limiter(state, rps_ceiling(target))
+    before = limiter.aimd_rate
+    limiter.report(429)
+    assert limiter.aimd_rate == pytest.approx(before / 2)
+    assert limiter.current_rate() <= limiter.aimd_rate  # темп действует поверх квоты
+
+
+def test_the_limiter_rate_climbs_back_while_the_target_answers_normally() -> None:
+    from agent.heartbeat import AgentState
+    from agent.main import make_limiter
+
+    limiter = make_limiter(AgentState(threads=16, rps_quota=40.0), 100.0)
+    limiter.report(500)
+    low = limiter.aimd_rate
+    for _ in range(50):
+        limiter.report(200)
+    assert limiter.aimd_rate > low
