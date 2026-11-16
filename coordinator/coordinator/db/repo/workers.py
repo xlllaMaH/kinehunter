@@ -3,6 +3,7 @@
 from dataclasses import dataclass
 from datetime import timedelta
 
+from shared.protocol import MAX_THREADS
 from shared.statuses import WorkerStatus
 from sqlalchemy import case, func, literal, literal_column, select, update
 from sqlalchemy.dialects.postgresql import insert
@@ -83,6 +84,26 @@ async def touch_heartbeat(
         .execution_options(synchronize_session=False)
     )
     return result.scalar_one_or_none()
+
+
+async def set_threads(session: AsyncSession, worker_id: int, threads: int) -> int | None:
+    """Меняет число потоков агента. Возвращает прежнее число или None, если агента нет.
+
+    Агент узнаёт новое значение из ответа на ближайший heartbeat, а доли общего лимита запросов
+    пересчитываются сразу: они считаются по потокам при каждом heartbeat.
+    """
+    if not 1 <= threads <= MAX_THREADS:
+        raise ValueError(f"threads must be between 1 and {MAX_THREADS}")
+    previous = await session.scalar(select(Worker.threads).where(Worker.id == worker_id))
+    if previous is None:
+        return None
+    await session.execute(
+        update(Worker)
+        .where(Worker.id == worker_id)
+        .values(threads=threads)
+        .execution_options(synchronize_session=False)
+    )
+    return int(previous)
 
 
 async def set_token_hash(session: AsyncSession, worker_id: int, token_hash: str) -> None:

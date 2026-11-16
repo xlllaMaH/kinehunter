@@ -6,6 +6,7 @@ from coordinator.db.models import Worker
 from coordinator.db.repo import workers
 from coordinator.db.session import create_engine, create_session_factory
 from coordinator_stack import Stack
+from shared.protocol import MAX_THREADS
 from shared.statuses import WorkerStatus
 from sqlalchemy import delete, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -136,3 +137,37 @@ async def test_concurrent_registrations_of_one_new_name_create_one_worker(
         async with factory() as db, db.begin():
             await db.execute(delete(Worker).where(Worker.name == "race-agent"))
         await engine.dispose()
+
+
+# --- смена потоков (5.15) -------------------------------------------------------------------
+
+
+async def test_set_threads_changes_the_value_and_returns_the_previous_one(
+    session: AsyncSession,
+) -> None:
+    worker = await workers.register(session, name="thr-w", threads=16)
+    worker_id = worker.worker.id
+    assert await workers.set_threads(session, worker_id, 8) == 16
+    assert await workers.set_threads(session, worker_id, 64) == 8
+    threads = await session.scalar(
+        text("SELECT threads FROM workers WHERE id = :i"), {"i": worker_id}
+    )
+    assert threads == 64
+
+
+async def test_set_threads_for_an_unknown_agent_gives_none(session: AsyncSession) -> None:
+    assert await workers.set_threads(session, 987_654, 4) is None
+
+
+@pytest.mark.parametrize("threads", [0, -1, MAX_THREADS + 1])
+async def test_set_threads_refuses_values_out_of_range(session: AsyncSession, threads: int) -> None:
+    worker = await workers.register(session, name=f"thr-bad-{threads}", threads=4)
+    with pytest.raises(ValueError, match="between 1 and"):
+        await workers.set_threads(session, worker.worker.id, threads)
+    assert (await session.get(Worker, worker.worker.id)).threads == 4  # type: ignore[union-attr]
+
+
+async def test_the_limits_themselves_are_allowed(session: AsyncSession) -> None:
+    worker = await workers.register(session, name="thr-edge", threads=4)
+    assert await workers.set_threads(session, worker.worker.id, 1) == 4
+    assert await workers.set_threads(session, worker.worker.id, MAX_THREADS) == 1

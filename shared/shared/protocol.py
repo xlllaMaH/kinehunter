@@ -22,6 +22,9 @@ from pydantic import (
 from shared.statuses import ItemStatus
 
 # C0 (кроме \t \n \r), DEL, C1 и одиночные суррогаты
+# Больше потоков на одного агента не бывает: предел и для регистрации, и для смены координатором
+MAX_THREADS = 1024
+
 _UNSAFE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\ud800-\udfff]")
 _WHITESPACE_CONTROLS = re.compile(r"[\t\n\r]")
 
@@ -113,7 +116,7 @@ class ActiveDownload(ProtocolModel):
 class RegisterRequest(AgentRequest):
     name: Annotated[CleanLine, Field(min_length=1, max_length=100)]
     version: Annotated[CleanLine, Field(max_length=50)] | None = None
-    threads: Annotated[int, Field(gt=0, le=1024)]
+    threads: Annotated[int, Field(gt=0, le=MAX_THREADS)]
     resources: ResourceSnapshot | None = None
 
 
@@ -133,7 +136,7 @@ class HeartbeatRequest(AgentRequest):
 
 class HeartbeatResponse(ProtocolModel):
     rps_quota: Annotated[float, Field(gt=0)]
-    threads: Annotated[int, Field(gt=0, le=1024)]
+    threads: Annotated[int, Field(gt=0, le=MAX_THREADS)]
     commands: list[Command] = Field(default_factory=list)
 
 

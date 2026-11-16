@@ -390,3 +390,31 @@ async def test_the_lease_answer_is_wait_while_the_disk_is_nearly_full(api: Api) 
     assert (await ask()).get("chunk") is None
     await beat(api, worker_id, headers, resources={"disk_free": 5 * 1024**3})
     assert (await ask())["chunk"] is not None
+
+
+# --- смена потоков доходит до агента (5.15) -------------------------------------------------
+
+
+async def test_a_new_thread_count_reaches_the_agent_in_the_next_heartbeat(api: Api) -> None:
+    await sql(api, "UPDATE workers SET status = 'offline'")
+    worker_id, headers = await register(api, "hb-threads")
+    before = (await beat(api, worker_id, headers)).json()
+    await sql(api, "UPDATE workers SET threads = 9 WHERE id = :i", i=worker_id)
+    after = (await beat(api, worker_id, headers)).json()
+    assert before["threads"] == 4  # зарегистрирован с 4 потоками
+    assert after["threads"] == 9
+
+
+async def test_a_thread_change_also_moves_the_rps_shares_at_once(api: Api) -> None:
+    await sql(api, "UPDATE workers SET status = 'offline'")
+    first, first_h = await register(api, "hb-share-a")
+    second, second_h = await register(api, "hb-share-b")
+    for worker_id in (first, second):
+        await sql(api, "UPDATE workers SET threads = 16 WHERE id = :i", i=worker_id)
+    assert (await beat(api, first, first_h)).json()["rps_quota"] == pytest.approx(15.0)
+
+    await sql(api, "UPDATE workers SET threads = 48 WHERE id = :i", i=second)
+    quota_first = (await beat(api, first, first_h)).json()["rps_quota"]
+    quota_second = (await beat(api, second, second_h)).json()["rps_quota"]
+    assert quota_first == pytest.approx(7.5)  # 16 из 64 потоков
+    assert quota_second == pytest.approx(22.5)  # 48 из 64
