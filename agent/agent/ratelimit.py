@@ -48,6 +48,7 @@ class RateLimiter:
         self._tokens: float | None = None  # None: бакет ещё не заполнен
         self._updated = 0.0
         self._blocked_until = 0.0
+        self._last_primary = float("-inf")  # когда последний раз просили токен для страниц
 
     def current_rate(self) -> float:
         """Действующая скорость: квота координатора в пределах [MIN_RPS, потолок].
@@ -98,8 +99,18 @@ class RateLimiter:
         self._updated = now
         return self._tokens
 
-    async def acquire(self) -> None:
-        """Возвращается, когда запрос разрешён. Ожидающие идут по очереди."""
+    def primary_idle_for(self) -> float:
+        """Сколько секунд никто не просил токен для страниц (проверок id)."""
+        return self._clock() - self._last_primary
+
+    async def acquire(self, *, primary: bool = True) -> None:
+        """Возвращается, когда запрос разрешён. Ожидающие идут по очереди.
+
+        `primary=False` для запросов файлов (через `ShareLimiter`): они не считаются спросом
+        страниц, иначе доля для файлов никогда бы не освобождалась.
+        """
+        if primary:
+            self._last_primary = self._clock()
         async with self._lock:
             while True:
                 now = self._clock()
@@ -117,14 +128,18 @@ class RateLimiter:
 
 
 class ShareLimiter:
-    """Доля общего лимита для одного вида запросов (скачивание файлов), 5.17.
+    """Доля общего лимита для скачивания файлов (5.17).
 
-    У страниц и файлов один общий лимит цели, но файлов (много запросов на одно видео) не должно
-    быть больше доли `share` от текущей скорости: иначе скачивание вытеснит проверку id. Запрос
-    файла проходит свой бакет (скорость `share × общая`) и затем общий, поэтому вместе страницы и
-    файлы никогда не выходят за общий лимит, а пока файлов нет, страницы используют всё.
-    Итоги запросов и просьбы подождать (429) уходят в общий лимитер: цель одна на всех.
+    У страниц и файлов один общий лимит цели. Пока идёт проверка id, файлам достаётся не больше
+    доли `share` от текущей скорости: скачивание не вытесняет проверку. Когда страницы
+    `IDLE_S` секунд не запрашивались (блок закончился, остались одни загрузки), доля снимается и
+    файлам доступна вся скорость: хвост скачиваний не должен тянуться на трети лимита зря.
+    Запрос файла проходит свой бакет и затем общий, поэтому вместе страницы и файлы никогда не
+    выходят за общий лимит. Итоги запросов и просьбы подождать (429) уходят в общий лимитер:
+    цель одна на всех.
     """
+
+    IDLE_S = 2.0
 
     def __init__(
         self,
@@ -139,7 +154,7 @@ class ShareLimiter:
         self._parent = parent
         self._share = share
         self._own = RateLimiter(
-            lambda: parent.current_rate() * share,
+            self.current_rate,
             ceiling=float(HARD_MAX_RPS),
             clock=clock,
             sleep=sleep,
@@ -150,12 +165,13 @@ class ShareLimiter:
         return self._share
 
     def current_rate(self) -> float:
-        """Скорость, доступная этому виду запросов сейчас."""
-        return self._parent.current_rate() * self._share
+        """Скорость, доступная файлам сейчас: доля, пока идёт проверка, иначе вся."""
+        rate = self._parent.current_rate()
+        return rate if self._parent.primary_idle_for() >= self.IDLE_S else rate * self._share
 
     async def acquire(self) -> None:
         await self._own.acquire()
-        await self._parent.acquire()
+        await self._parent.acquire(primary=False)
 
     def report(self, status: int | None) -> None:
         self._parent.report(status)

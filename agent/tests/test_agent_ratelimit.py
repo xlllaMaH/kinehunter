@@ -283,12 +283,45 @@ def shared_limiters(fake: FakeTime, rate: float, share: float) -> tuple[RateLimi
     return pages, files
 
 
-async def test_files_alone_are_held_to_their_share_of_the_rate() -> None:
+async def test_files_alone_use_the_whole_rate_when_the_pages_are_idle() -> None:
     fake = FakeTime()
-    _, files = shared_limiters(fake, 10.0, 0.3)  # файлам 3 запроса в секунду
+    _, files = shared_limiters(fake, 10.0, 0.3)
     started = fake.now
-    await spend(files, 33)  # бакет на секунду вперёд (3), остальные 30 по 3 в секунду
-    assert 9.5 <= fake.now - started <= 10.5
+    await spend(files, 30)  # страниц нет: доля не нужна, как у обычного лимитера на 10 RPS
+    assert 1.9 <= fake.now - started <= 2.1
+
+
+async def test_files_are_held_to_their_share_while_pages_are_active() -> None:
+    fake = FakeTime()
+    pages, files = shared_limiters(fake, 10.0, 0.3)  # файлам 3 запроса в секунду
+    started = fake.now
+    finished: dict[str, float] = {}
+
+    async def run_files() -> None:
+        await spend(files, 30)
+        finished["files"] = fake.now - started
+
+    await asyncio.gather(spend(pages, 150), run_files())
+    # бакет на секунду вперёд (3), остальные 27 по 3 в секунду: около 9 секунд, а не 2-3
+    assert 8.0 <= finished["files"] <= 11.0
+
+
+async def test_files_get_the_whole_rate_once_the_pages_have_been_quiet_for_a_while() -> None:
+    fake = FakeTime()
+    pages, files = shared_limiters(fake, 10.0, 0.3)
+    await pages.acquire()
+    assert files.current_rate() == pytest.approx(3.0)  # страницы только что просили
+    fake.now += ShareLimiter.IDLE_S + 0.5
+    assert files.current_rate() == pytest.approx(10.0)  # блок закончился: доля снята
+    await pages.acquire()
+    assert files.current_rate() == pytest.approx(3.0)  # страницы вернулись: доля снова действует
+
+
+async def test_file_requests_do_not_count_as_a_demand_of_the_pages() -> None:
+    fake = FakeTime()
+    pages, files = shared_limiters(fake, 10.0, 0.3)
+    await spend(files, 5)
+    assert pages.primary_idle_for() == float("inf")  # страниц не было вовсе
 
 
 async def test_pages_alone_use_the_whole_rate_when_there_are_no_files() -> None:
@@ -317,6 +350,7 @@ async def test_the_share_follows_the_quota_when_it_changes() -> None:
     box: list[float | None] = [10.0]
     pages = limiter_for(None, fake, box=box)
     files = ShareLimiter(pages, 0.5, clock=fake.clock, sleep=fake.sleep)
+    await pages.acquire()  # идёт проверка id: доля действует
     assert files.current_rate() == pytest.approx(5.0)
     box[0] = 20.0
     assert files.current_rate() == pytest.approx(10.0)
