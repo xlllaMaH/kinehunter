@@ -478,6 +478,42 @@ async def disk_full(stand: Stand) -> list[str]:
     return problems
 
 
+# --- 5.31 ---------------------------------------------------------------------------------
+
+
+@scenario("coordinator-restart", "5.31")
+async def coordinator_restart(stand: Stand) -> list[str]:
+    """Координатор недоступен посреди задания: агенты копят результаты, задание дойдёт до конца."""
+    start, end = 1_200_000, 1_201_999
+    job = await stand.new_job(start, end, chunk_size=500, name="e2e2 coordinator restart")
+    await asyncio.sleep(15)
+    logger.info("  stopping the coordinator for 25 s")
+    await stand.compose("stop", "coordinator")
+    await asyncio.sleep(25)
+    await stand.compose("up", "-d", "--wait", "coordinator")
+    await stand.wait_job_done(job, within_s=420)
+
+    problems: list[str] = []
+    total = end - start + 1
+    items = await stand.scalar("SELECT count(*) FROM items WHERE job_id = :j", j=job)
+    if items != total:
+        problems.append(f"expected {total} items, got {items}")
+    by_status = {
+        r.status: r.n
+        for r in await stand.rows(
+            "SELECT status, count(*) AS n FROM items WHERE job_id = :j GROUP BY status", j=job
+        )
+    }
+    logger.info("  items: %s", dict(sorted(by_status.items())))
+    if by_status.get("failed"):
+        problems.append(f"{by_status['failed']} items ended as failed")
+    stats = await stand.stats()
+    unchecked = [i for i in range(start, end + 1) if manifest_requests(stats, i) == 0]
+    if unchecked:
+        problems.append(f"{len(unchecked)} ids were never requested from the mock")
+    return problems
+
+
 # --- запуск ---------------------------------------------------------------------------------
 
 
