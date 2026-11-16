@@ -19,7 +19,7 @@ from agent.downloadloop import active_downloads, download_loop
 from agent.downloadq import DownloadQueue
 from agent.heartbeat import AgentState, heartbeat_loop
 from agent.pickup import pickup_loop
-from agent.ratelimit import RateLimiter
+from agent.ratelimit import RateLimiter, ShareLimiter
 from agent.registration import RegistrationRefusedError, register
 from agent.resources import ResourceCollector
 from agent.runtime import until_stopped
@@ -94,16 +94,17 @@ async def serve(
             ceiling=ceiling,
             adaptive=ceiling < HARD_MAX_RPS,  # AIMD только для настоящего сайта, не для мока
         )
-        target = TargetClient(
-            target_http
-            or make_http_client(
-                # имя агента получает только мок (учёт запросов по агентам), настоящий сайт нет
-                worker_id=settings.worker_name if is_mock_target(settings.target_base_url) else None
-            ),
-            limiter=limiter,
-            # аварийный стоп только для настоящего сайта: на моке 403 обычное дело
-            breaker=Breaker(stop) if ceiling < HARD_MAX_RPS else None,
+        http_target = target_http or make_http_client(
+            # имя агента получает только мок (учёт запросов по агентам), настоящий сайт нет
+            worker_id=settings.worker_name if is_mock_target(settings.target_base_url) else None
         )
+        # аварийный стоп только для настоящего сайта: на моке 403 обычное дело
+        breaker = Breaker(stop) if ceiling < HARD_MAX_RPS else None
+        # страницы идут через общий лимитер, файлы ещё и через свою долю: скачивание не вытесняет
+        # проверку id (5.17). Соединения и аварийный стоп у обоих общие.
+        target = TargetClient(http_target, limiter=limiter, breaker=breaker)
+        files_limiter = ShareLimiter(limiter, settings.download_rps_share)
+        files_target = TargetClient(http_target, limiter=files_limiter, breaker=breaker)
         queue = DownloadQueue(settings.download_queue_limit)
         ctx = BlockContext(
             client=client,
@@ -116,8 +117,8 @@ async def serve(
         )
         download_ctx = DownloadContext(
             client=client,
-            target=target,
-            limiter=limiter,
+            target=files_target,
+            limiter=files_limiter,
             storage=settings.storage_path,
             stop=stop,
             max_height=settings.download_max_height,

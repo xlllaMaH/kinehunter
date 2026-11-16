@@ -116,6 +116,54 @@ class RateLimiter:
                 await self._sleep((1.0 - tokens) / rate)
 
 
+class ShareLimiter:
+    """Доля общего лимита для одного вида запросов (скачивание файлов), 5.17.
+
+    У страниц и файлов один общий лимит цели, но файлов (много запросов на одно видео) не должно
+    быть больше доли `share` от текущей скорости: иначе скачивание вытеснит проверку id. Запрос
+    файла проходит свой бакет (скорость `share × общая`) и затем общий, поэтому вместе страницы и
+    файлы никогда не выходят за общий лимит, а пока файлов нет, страницы используют всё.
+    Итоги запросов и просьбы подождать (429) уходят в общий лимитер: цель одна на всех.
+    """
+
+    def __init__(
+        self,
+        parent: RateLimiter,
+        share: float,
+        *,
+        clock: Callable[[], float] = time.monotonic,
+        sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+    ) -> None:
+        if not 0 < share <= 1:
+            raise ValueError("share must be in (0, 1]")
+        self._parent = parent
+        self._share = share
+        self._own = RateLimiter(
+            lambda: parent.current_rate() * share,
+            ceiling=float(HARD_MAX_RPS),
+            clock=clock,
+            sleep=sleep,
+        )
+
+    @property
+    def share(self) -> float:
+        return self._share
+
+    def current_rate(self) -> float:
+        """Скорость, доступная этому виду запросов сейчас."""
+        return self._parent.current_rate() * self._share
+
+    async def acquire(self) -> None:
+        await self._own.acquire()
+        await self._parent.acquire()
+
+    def report(self, status: int | None) -> None:
+        self._parent.report(status)
+
+    def pause_for(self, seconds: float) -> None:
+        self._parent.pause_for(seconds)
+
+
 __all__ = [
     "AIMD_MIN_RPS",
     "DECREASE_COOLDOWN_S",
@@ -125,4 +173,5 @@ __all__ = [
     "INITIAL_RPS",
     "MIN_RPS",
     "RateLimiter",
+    "ShareLimiter",
 ]

@@ -21,6 +21,7 @@ def clean_env(monkeypatch: pytest.MonkeyPatch) -> None:
         "LOG_LEVEL",
         "ALLOWED_TARGET_HOSTS",
         "DOWNLOAD_MAX_HEIGHT",
+        "DOWNLOAD_RPS_SHARE",
     ):
         monkeypatch.delenv(name, raising=False)
 
@@ -131,3 +132,13 @@ def test_the_quality_cap_defaults_to_1080_and_is_read_from_the_environment(
 def test_a_quality_cap_out_of_range_is_refused(monkeypatch: pytest.MonkeyPatch, value: str) -> None:
     with pytest.raises(ValidationError):
         make(monkeypatch, DOWNLOAD_MAX_HEIGHT=value)
+
+
+def test_the_files_share_of_the_rate_defaults_to_a_third_and_is_bounded(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    assert make(monkeypatch).download_rps_share == 0.3
+    assert make(monkeypatch, DOWNLOAD_RPS_SHARE="0.5").download_rps_share == 0.5
+    for bad in ("0", "1.5", "-1"):
+        with pytest.raises(ValidationError):
+            make(monkeypatch, DOWNLOAD_RPS_SHARE=bad)

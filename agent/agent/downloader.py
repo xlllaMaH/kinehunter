@@ -45,7 +45,7 @@ from agent.hls import (
     parse_media_playlist,
     plan_fetches,
 )
-from agent.ratelimit import RateLimiter
+from agent.ratelimit import RateLimiter, ShareLimiter
 from agent.registration import wait_or_stop
 from agent.storage import ItemPaths, StoragePathError, item_paths
 from agent.target import (
@@ -114,7 +114,7 @@ async def ffmpeg_mux(video: Path, audio: Path, out: Path) -> None:
 class DownloadContext:
     client: CoordinatorClient
     target: TargetClient
-    limiter: RateLimiter
+    limiter: RateLimiter | ShareLimiter
     storage: Path
     stop: asyncio.Event
     pause: Callable[[asyncio.Event, float], Awaitable[bool]] = wait_or_stop
