@@ -89,6 +89,10 @@ async def heartbeat(
     extended = await chunks.extend_all(
         session, worker_id=worker.id, lease_seconds=settings.lease_seconds
     )
+    # что агент качает сейчас: пока он об этом сообщает, reaper не считает загрузку потерянной
+    await downloads.touch_active(
+        session, worker_id=worker.id, reported=[(d.item_id, d.bytes_done) for d in body.downloads]
+    )
 
     commands: list[Command] = []
     if status is WorkerStatus.DISABLED:

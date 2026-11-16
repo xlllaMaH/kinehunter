@@ -219,3 +219,74 @@ async def test_no_secret_is_stored_in_the_snapshot(api: Api) -> None:
     token = headers["Authorization"].split(" ")[1]
     assert token not in raw
     assert json.loads(raw)["name"] == "hb-secret"
+
+
+# --- отчёт о загрузках оживляет их (5.12) ---------------------------------------------------
+
+
+async def claimed_download(api: Api, worker_id: int, headers: dict[str, str]) -> tuple[int, int]:
+    """Элемент и активная загрузка агента: (item_id, download_id)."""
+    job_id = (
+        await sql(
+            api,
+            "INSERT INTO jobs (name, range_start, status) VALUES ('hb-dl', 0, 'running') "
+            "RETURNING id",
+        )
+    )[0][0]
+    item_id = int(
+        (
+            await sql(
+                api,
+                "INSERT INTO items (job_id, external_id, status) VALUES (:j, 5, 'found') "
+                "RETURNING id",
+                j=job_id,
+            )
+        )[0][0]  # type: ignore[arg-type]
+    )
+    response = await api.client.post(
+        f"/api/workers/{worker_id}/downloads/claim",
+        json={"idempotency_key": fresh_key(), "item_id": item_id},
+        headers=headers,
+    )
+    return item_id, response.json()["download_id"]
+
+
+async def test_a_heartbeat_with_the_download_refreshes_it_and_records_the_progress(
+    api: Api,
+) -> None:
+    worker_id, headers = await register(api, "hb-dl-w")
+    item_id, download_id = await claimed_download(api, worker_id, headers)
+    await sql(
+        api,
+        "UPDATE downloads SET updated_at = clock_timestamp() - interval '5 minutes' WHERE id = :i",
+        i=download_id,
+    )
+
+    response = await beat(
+        api, worker_id, headers, downloads=[{"item_id": item_id, "bytes_done": 4096}]
+    )
+    assert response.status_code == 200
+    rows = await sql(
+        api,
+        "SELECT bytes_done, updated_at > clock_timestamp() - interval '1 minute' "
+        "FROM downloads WHERE id = :i",
+        i=download_id,
+    )
+    assert rows == [(4096, True)]
+
+
+async def test_a_heartbeat_without_the_download_leaves_it_to_go_stale(api: Api) -> None:
+    worker_id, headers = await register(api, "hb-dl-silent")
+    _, download_id = await claimed_download(api, worker_id, headers)
+    await sql(
+        api,
+        "UPDATE downloads SET updated_at = clock_timestamp() - interval '5 minutes' WHERE id = :i",
+        i=download_id,
+    )
+    await beat(api, worker_id, headers)  # агент жив, но эту загрузку не показывает
+    rows = await sql(
+        api,
+        "SELECT updated_at < clock_timestamp() - interval '4 minutes' FROM downloads WHERE id = :i",
+        i=download_id,
+    )
+    assert rows == [(True,)]

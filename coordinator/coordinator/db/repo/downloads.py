@@ -1,10 +1,12 @@
 """Загрузки: разрешение на скачивание (claim) и завершение (done). Коммитит вызывающий код."""
 
+from collections.abc import Sequence
 from dataclasses import dataclass
+from datetime import timedelta
 from enum import StrEnum
 
 from shared.statuses import DownloadStatus, ItemStatus
-from sqlalchemy import select, update
+from sqlalchemy import func, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.sql import text
@@ -174,3 +176,62 @@ async def item_context(session: AsyncSession, download_id: int) -> tuple[int, in
         )
     ).one_or_none()
     return None if row is None else (row.job_id, row.external_id)
+
+
+async def touch_active(
+    session: AsyncSession, *, worker_id: int, reported: Sequence[tuple[int, int]]
+) -> int:
+    """Отмечает живые загрузки агента по его heartbeat: (item_id, bytes_done) из его отчёта.
+
+    Это сигнал «агент ещё качает»: пока он приходит, `updated_at` свежий и reaper загрузку не
+    трогает. Чужие, уже завершённые и неизвестные загрузки игнорируются. Возвращает число
+    отмеченных.
+    """
+    touched = 0
+    for item_id, bytes_done in reported:
+        result = await session.execute(
+            update(Download)
+            .where(
+                Download.item_id == item_id,
+                Download.worker_id == worker_id,
+                Download.status == DownloadStatus.DOWNLOADING,
+            )
+            .values(
+                bytes_done=func.greatest(Download.bytes_done, bytes_done),
+                updated_at=func.clock_timestamp(),
+            )
+            .execution_options(synchronize_session=False)
+        )
+        touched += result.rowcount  # type: ignore[attr-defined]
+    return touched
+
+
+async def fail_stale(
+    session: AsyncSession, *, stale_for_s: float
+) -> list[tuple[int, int, int | None]]:
+    """Загрузки, о которых агент давно не сообщает, переводит в failed (reaper).
+
+    Это упавший, перезапущенный или потерявший связь агент: загрузка осталась `downloading`, а
+    качает её никто. Элемент возвращается в `download_queued`, чтобы файл можно было взять снова
+    (claim это разрешает). Возвращает (download_id, item_id, worker_id) потерянных загрузок.
+    """
+    rows = (
+        await session.execute(
+            update(Download)
+            .where(
+                Download.status == DownloadStatus.DOWNLOADING,
+                Download.updated_at < func.clock_timestamp() - timedelta(seconds=stale_for_s),
+            )
+            .values(status=DownloadStatus.FAILED)
+            .returning(Download.id, Download.item_id, Download.worker_id)
+            .execution_options(synchronize_session=False)
+        )
+    ).all()
+    if rows:
+        await session.execute(
+            update(Item)
+            .where(Item.id.in_([r.item_id for r in rows]), Item.status == ItemStatus.DOWNLOADING)
+            .values(status=ItemStatus.DOWNLOAD_QUEUED)
+            .execution_options(synchronize_session=False)
+        )
+    return [(r.id, r.item_id, r.worker_id) for r in rows]

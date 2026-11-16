@@ -31,6 +31,19 @@ class Settings(BaseSettings):
     total_rps: float = Field(default=30.0, gt=0, le=HARD_MAX_RPS)
     # Снимок агента в Redis живёт три heartbeat: пропал агент, пропал и снимок
     worker_state_ttl_s: int = Field(default=15, gt=0)
+    # Reaper (фоновая уборка за пропавшими агентами): как часто работает, через сколько пропущенных
+    # heartbeat агент считается offline и сколько загрузка может молчать, прежде чем станет failed
+    reaper_enabled: bool = True
+    reaper_interval_s: float = Field(default=5.0, gt=0)
+    worker_offline_after_missed: int = Field(default=2, ge=1)
+    download_stale_s: float = Field(default=60.0, gt=0)
+    # Первый проход после старта координатора откладывается: пока он был недоступен, агенты не
+    # могли прислать heartbeat, и их аренды выглядят истёкшими. Живые агенты успеют их продлить.
+    reaper_startup_grace_s: float = Field(default=15.0, ge=0)
+
+    @property
+    def worker_offline_after_s(self) -> float:
+        return self.heartbeat_interval_s * self.worker_offline_after_missed
 
     @model_validator(mode="after")
     def _check_urls(self) -> Self:

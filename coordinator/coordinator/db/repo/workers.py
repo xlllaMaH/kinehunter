@@ -1,6 +1,7 @@
 """Агенты: регистрация по имени и отметка heartbeat. Коммитит вызывающий код, не репозиторий."""
 
 from dataclasses import dataclass
+from datetime import timedelta
 
 from shared.statuses import WorkerStatus
 from sqlalchemy import case, func, literal, literal_column, select, update
@@ -91,3 +92,24 @@ async def count_online(session: AsyncSession) -> int:
         )
         or 0
     )
+
+
+async def mark_silent_offline(
+    session: AsyncSession, *, silent_for_s: float
+) -> list[tuple[int, str]]:
+    """Агентов online, которые не присылали heartbeat дольше `silent_for_s`, делает offline.
+
+    Возвращает (id, имя) тех, кого перевели. Отключённых оператором (disabled) и тех, кто ещё ни
+    разу не присылал heartbeat, не трогает. Живой агент вернётся в online следующим heartbeat.
+    """
+    rows = await session.execute(
+        update(Worker)
+        .where(
+            Worker.status == WorkerStatus.ONLINE,
+            Worker.last_heartbeat < func.clock_timestamp() - timedelta(seconds=silent_for_s),
+        )
+        .values(status=WorkerStatus.OFFLINE)
+        .returning(Worker.id, Worker.name)
+        .execution_options(synchronize_session=False)
+    )
+    return [(r.id, r.name) for r in rows]

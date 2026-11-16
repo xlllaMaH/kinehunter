@@ -357,3 +357,66 @@ async def fail(
         outcome = CloseOutcome.FAILED
     await session.flush()
     return Closed(outcome, chunk)
+
+
+@dataclass(frozen=True)
+class Reclaimed:
+    """Блок, у которого истекла аренда: куда он ушёл и какие id в нём лежат."""
+
+    chunk_id: int
+    job_id: int
+    start: int
+    end: int
+    worker_id: int | None  # кто держал блок
+    failed: bool  # True: попытки кончились, блок стал failed, а не вернулся в очередь
+
+
+async def reclaim_expired(session: AsyncSession, *, max_attempts: int) -> list[Reclaimed]:
+    """Забирает блоки с истёкшей арендой у пропавших агентов (reaper).
+
+    Блок возвращается в `pending` с сохранённым `next_id`: следующий агент продолжит с того же
+    места. Блок, который уже выдавали `max_attempts` раз, становится `failed`: иначе блок, на
+    котором падают все агенты, ходил бы по кругу вечно (так же, как после `fail`).
+    """
+    if max_attempts < 1:
+        raise ValueError("max_attempts must be at least 1")
+    # Строки блокируются: продлевающий аренду агент (`renew`) держит свою блокировку, и такой
+    # блок на этом проходе пропускается, а не отбирается у живого агента.
+    rows = (
+        await session.execute(
+            select(
+                RangeChunk.id,
+                RangeChunk.job_id,
+                RangeChunk.start,
+                RangeChunk.end,
+                RangeChunk.leased_by,
+                RangeChunk.attempt,
+            )
+            .where(
+                RangeChunk.status == ChunkStatus.LEASED,
+                RangeChunk.lease_expires_at < func.clock_timestamp(),
+            )
+            .order_by(RangeChunk.id)
+            .with_for_update(skip_locked=True)
+        )
+    ).all()
+    exhausted = [r.id for r in rows if r.attempt >= max_attempts]
+    returned = [r.id for r in rows if r.attempt < max_attempts]
+    if exhausted:
+        await session.execute(
+            update(RangeChunk)
+            .where(RangeChunk.id.in_(exhausted))
+            .values(status=ChunkStatus.FAILED, lease_expires_at=None)
+            .execution_options(synchronize_session=False)
+        )
+    if returned:
+        await session.execute(
+            update(RangeChunk)
+            .where(RangeChunk.id.in_(returned))
+            .values(status=ChunkStatus.PENDING, leased_by=None, lease_expires_at=None)
+            .execution_options(synchronize_session=False)
+        )
+    exhausted_set = set(exhausted)
+    return [
+        Reclaimed(r.id, r.job_id, r.start, r.end, r.leased_by, r.id in exhausted_set) for r in rows
+    ]
