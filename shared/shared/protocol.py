@@ -92,6 +92,8 @@ class ResourceSnapshot(ProtocolModel):
     swap_total: Annotated[int, Field(ge=0)] | None = None
     disk_used: Annotated[int, Field(ge=0)] | None = None
     disk_total: Annotated[int, Field(ge=0)] | None = None
+    # свободно агенту (psutil free, с учётом резерва ФС): по нему координатор решает, давать ли блок
+    disk_free: Annotated[int, Field(ge=0)] | None = None
     net_bytes_sent: Annotated[int, Field(ge=0)] | None = None
     net_bytes_recv: Annotated[int, Field(ge=0)] | None = None
     disk_read_bytes: Annotated[int, Field(ge=0)] | None = None

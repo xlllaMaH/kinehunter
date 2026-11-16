@@ -70,7 +70,7 @@ async def test_the_async_snapshot_matches_the_sync_shape(tmp_path: Path) -> None
     [
         ("virtual_memory", ["memory_used", "memory_total"]),
         ("swap_memory", ["swap_used", "swap_total"]),
-        ("disk_usage", ["disk_used", "disk_total"]),
+        ("disk_usage", ["disk_used", "disk_total", "disk_free"]),
         ("net_io_counters", ["net_bytes_sent", "net_bytes_recv"]),
         ("disk_io_counters", ["disk_read_bytes", "disk_write_bytes"]),
         ("getloadavg", ["load_avg"]),

@@ -96,6 +96,7 @@ class ResourceCollector:
             swap_total=swap.total if swap else None,
             disk_used=disk.used if disk else None,
             disk_total=disk.total if disk else None,
+            disk_free=disk.free if disk else None,
             net_bytes_sent=net.bytes_sent if net else None,
             net_bytes_recv=net.bytes_recv if net else None,
             disk_read_bytes=disk_io.read_bytes if disk_io else None,

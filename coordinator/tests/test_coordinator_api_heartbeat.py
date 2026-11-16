@@ -345,3 +345,48 @@ async def test_a_disabled_agent_still_gets_a_valid_quota(api: Api) -> None:
     await sql(api, "UPDATE workers SET status = 'disabled' WHERE id = :i", i=worker_id)
     quota = await rps_of(api, worker_id, headers)
     assert 0 < quota <= 30.0
+
+
+# --- свободное место агента (5.14) ----------------------------------------------------------
+
+
+async def disk_free_of(api: Api, worker_id: int) -> object:
+    return (await sql(api, "SELECT disk_free FROM workers WHERE id = :i", i=worker_id))[0][0]
+
+
+async def test_a_heartbeat_stores_the_free_space_and_keeps_it_when_not_sent(api: Api) -> None:
+    worker_id, headers = await register(api, "hb-disk")
+    assert await disk_free_of(api, worker_id) is None
+    await beat(api, worker_id, headers, resources={"disk_free": 7_000_000})
+    assert await disk_free_of(api, worker_id) == 7_000_000
+    await beat(api, worker_id, headers)  # без отчёта о ресурсах прежнее значение остаётся
+    await beat(api, worker_id, headers, resources={"cpu_percent": 1.0})
+    assert await disk_free_of(api, worker_id) == 7_000_000
+    await beat(api, worker_id, headers, resources={"disk_free": 9_000_000})
+    assert await disk_free_of(api, worker_id) == 9_000_000
+
+
+async def test_the_lease_answer_is_wait_while_the_disk_is_nearly_full(api: Api) -> None:
+    worker_id, headers = await register(api, "hb-lease-disk")
+    await sql(api, "DELETE FROM jobs")
+    await sql(
+        api,
+        "INSERT INTO jobs (name, range_start, range_end, status) VALUES ('j', 0, 999, 'running')",
+    )
+    await sql(
+        api,
+        'INSERT INTO range_chunks (job_id, start, "end", next_id, status) '
+        "SELECT id, 0, 999, 0, 'pending' FROM jobs",
+    )
+    lease_url = f"/api/workers/{worker_id}/lease"
+
+    async def ask() -> dict[str, object]:
+        response = await api.client.post(
+            lease_url, json={"idempotency_key": fresh_key()}, headers=headers
+        )
+        return response.json()
+
+    await beat(api, worker_id, headers, resources={"disk_free": 5 * 1024 * 1024})  # 5 МБ
+    assert (await ask()).get("chunk") is None
+    await beat(api, worker_id, headers, resources={"disk_free": 5 * 1024**3})
+    assert (await ask())["chunk"] is not None

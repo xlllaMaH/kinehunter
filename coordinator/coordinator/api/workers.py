@@ -86,7 +86,9 @@ async def heartbeat(
     команды не требует: новых блоков агент просто не получает (lease отвечает «подожди»).
     """
     settings: Settings = request.app.state.settings
-    status = await workers.touch_heartbeat(session, worker.id)
+    status = await workers.touch_heartbeat(
+        session, worker.id, disk_free=body.resources.disk_free if body.resources else None
+    )
     extended = await chunks.extend_all(
         session, worker_id=worker.id, lease_seconds=settings.lease_seconds
     )
@@ -136,7 +138,12 @@ async def lease(
     Отключённый агент, пауза и остановка задания, пустая очередь: всё это «подожди N секунд».
     """
     settings: Settings = request.app.state.settings
-    chunk = await chunks.lease(session, worker_id=worker.id, lease_seconds=settings.lease_seconds)
+    chunk = await chunks.lease(
+        session,
+        worker_id=worker.id,
+        lease_seconds=settings.lease_seconds,
+        min_free_bytes=settings.min_free_bytes,
+    )
     if chunk is None or chunk.lease_expires_at is None:
         return LeaseResponse(wait_s=settings.lease_idle_wait_s)
     return LeaseResponse(

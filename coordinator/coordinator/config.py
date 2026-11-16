@@ -25,6 +25,9 @@ class Settings(BaseSettings):
     chunk_max_attempts: int = Field(default=3, ge=1)
     # Сколько хранить ответ на запрос агента с idempotency_key (повтор вернёт тот же ответ)
     idempotency_ttl_s: int = Field(default=600, gt=0)
+    # Агенту с меньшим свободным местом блоки не выдаются. По умолчанию хватает на пару видео по
+    # 1-1,5 ГБ (файл, дорожки и склейка занимают место одновременно); на учебном стенде меньше.
+    min_free_space_mb: int = Field(default=1024, ge=0)
     # Сколько агенту ждать, если свободных блоков нет (ответ lease: «подожди N секунд»)
     lease_idle_wait_s: float = Field(default=5.0, gt=0)
     # Общий RPS на цель делится поровну между агентами онлайн; потолок HARD_MAX_RPS зашит в shared
@@ -40,6 +43,10 @@ class Settings(BaseSettings):
     # Первый проход после старта координатора откладывается: пока он был недоступен, агенты не
     # могли прислать heartbeat, и их аренды выглядят истёкшими. Живые агенты успеют их продлить.
     reaper_startup_grace_s: float = Field(default=15.0, ge=0)
+
+    @property
+    def min_free_bytes(self) -> int:
+        return self.min_free_space_mb * 1024 * 1024
 
     @property
     def worker_offline_after_s(self) -> float:

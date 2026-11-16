@@ -118,7 +118,11 @@ def _job_is_open_to(worker_id: int):
 
 
 async def lease(
-    session: AsyncSession, *, worker_id: int, lease_seconds: int = DEFAULT_LEASE_SECONDS
+    session: AsyncSession,
+    *,
+    worker_id: int,
+    lease_seconds: int = DEFAULT_LEASE_SECONDS,
+    min_free_bytes: int | None = None,
 ) -> RangeChunk | None:
     """Выдаёт агенту один блок в аренду или None, если выдавать нечего.
 
@@ -128,14 +132,20 @@ async def lease(
     левее ещё не тронутых), затем свободный. Среди кандидатов побеждает меньший номер задания
     и меньший `start`. Блок захватывается через `FOR UPDATE SKIP LOCKED`: параллельный запрос
     не ждёт и не получает тот же блок, а берёт следующий. Новая выдача увеличивает `attempt`,
-    возврат своего блока нет. Агент без права на блоки (disabled) ничего не получает.
+    возврат своего блока нет. Агент без права на блоки (disabled) ничего не получает. Не получает
+    и агент, у которого по последнему heartbeat свободно меньше `min_free_bytes`: новые файлы ему
+    некуда класть. Если место неизвестно (агент его не присылал), блок выдаётся.
     """
     if lease_seconds <= 0:
         raise ValueError("lease_seconds must be positive")
-    status = await session.scalar(select(Worker.status).where(Worker.id == worker_id))
-    if status is None:
+    row = (
+        await session.execute(select(Worker.status, Worker.disk_free).where(Worker.id == worker_id))
+    ).one_or_none()
+    if row is None:
         raise WorkerNotFoundError(f"worker {worker_id} does not exist")
-    if status is WorkerStatus.DISABLED:
+    if row.status is WorkerStatus.DISABLED:
+        return None
+    if min_free_bytes is not None and row.disk_free is not None and row.disk_free < min_free_bytes:
         return None
 
     now = func.clock_timestamp()

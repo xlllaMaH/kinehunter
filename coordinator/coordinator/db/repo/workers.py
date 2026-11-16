@@ -62,12 +62,23 @@ async def register(
     return Registration(worker=row.Worker, created=row.created)
 
 
-async def touch_heartbeat(session: AsyncSession, worker_id: int) -> WorkerStatus | None:
-    """Отмечает heartbeat. Возвращает статус агента или None, если такого агента нет."""
+async def touch_heartbeat(
+    session: AsyncSession, worker_id: int, *, disk_free: int | None = None
+) -> WorkerStatus | None:
+    """Отмечает heartbeat и свободное место агента, если он его прислал.
+
+    Возвращает статус агента или None, если такого агента нет.
+    """
+    values: dict[str, object] = {
+        "last_heartbeat": func.clock_timestamp(),
+        "status": _online_unless_disabled(),
+    }
+    if disk_free is not None:
+        values["disk_free"] = disk_free
     result = await session.execute(
         update(Worker)
         .where(Worker.id == worker_id)
-        .values(last_heartbeat=func.clock_timestamp(), status=_online_unless_disabled())
+        .values(**values)
         .returning(Worker.status)
         .execution_options(synchronize_session=False)
     )
