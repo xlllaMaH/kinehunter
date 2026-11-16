@@ -49,9 +49,14 @@ def disk_files(id_range: IdRange) -> tuple[dict[str, str], list[str]]:
     Учитываются только файлы id из `id_range`: на дисках остаётся то, что скачали прежние
     запуски и ручные проверки.
     """
+    # смотрим только корзины (каталоги верхнего уровня), в которые попадает диапазон: sha256 всех
+    # файлов всех запусков считать долго; несуществующая корзина не ошибка
+    last = id_range.start if id_range.end is None else id_range.end
+    buckets = " ".join(f"./{b}" for b in range(id_range.start // 1_000_000, last // 1_000_000 + 1))
     command = (
-        "cd /data && find . -type f -name video.mp4 -exec sha256sum {} + ; "
-        "echo ---; find . -type f ! -name video.mp4 ! -name metadata.json"
+        f"cd /data && find {buckets} -type f -name video.mp4 -exec sha256sum {{}} + 2>/dev/null; "
+        f"echo ---; find {buckets} -type f ! -name video.mp4 ! -name metadata.json 2>/dev/null; "
+        "true"
     )
     files: dict[str, str] = {}
     extras: list[str] = []

@@ -28,6 +28,7 @@ from sqlalchemy import text
 sys.path.insert(0, str(Path(__file__).parent))
 from coordinator.domain.ranges import IdRange  # noqa: E402
 from create_job import create_job  # noqa: E402
+from e2e_mvp1 import disk_files  # noqa: E402
 
 logger = logging.getLogger("e2e2")
 
@@ -298,6 +299,56 @@ async def kill_agent(stand: Stand) -> list[str]:
     )
     if doubles:
         problems.append(f"{doubles} videos were downloaded more than once")
+    return problems
+
+
+# --- 5.28 ---------------------------------------------------------------------------------
+
+
+@scenario("cut-download", "5.28")
+async def cut_download(stand: Stand) -> list[str]:
+    """Обрывы посреди тела: загрузки докачиваются через Range, файлы совпадают с эталоном."""
+    start, end = 4_000_000, 4_000_599
+    id_range = IdRange(start, end)
+    await stand.scenario("slow_network")  # задержки, медленные тела и 5% обрывов посреди тела
+    job = await stand.new_job(start, end, chunk_size=100, name="e2e2 cut download")
+    await stand.wait_job_done(job, within_s=900)
+    await stand.scenario("normal")
+
+    rows = await stand.rows(
+        "SELECT i.external_id, i.status, f.path, f.size, f.sha256 FROM items i "
+        "LEFT JOIN downloads d ON d.item_id = i.id AND d.status = 'completed' "
+        "LEFT JOIN files f ON f.download_id = d.id WHERE i.job_id = :j",
+        j=job,
+    )
+    by_id = {r.external_id: r for r in rows}
+    disk, extra = await asyncio.to_thread(disk_files, id_range)
+    problems = [f"unexpected file on disk: {p}" for p in extra]
+    found = 0
+    for video_id in range(start, end + 1):
+        truth = (await stand.mock.get(f"/_admin/expected/{video_id}")).json()
+        item = by_id.get(video_id)
+        if item is None:
+            problems.append(f"{video_id}: no item")
+        elif truth["outcome"] != "found":
+            if item.path is not None:
+                problems.append(f"{video_id}: got a file for outcome {truth['outcome']}")
+        else:
+            found += 1
+            if item.status != ItemStatus.COMPLETED or item.path is None:
+                problems.append(f"{video_id}: status {item.status}, no file")
+            elif (item.size, item.sha256) != (truth["size"], truth["sha256"]):
+                problems.append(f"{video_id}: size/sha256 in the database differ from truth")
+            elif disk.get(item.path) != truth["sha256"]:
+                problems.append(f"{video_id}: file on disk differs from truth")
+
+    segments: dict[str, int] = {}
+    for per_id in (await stand.stats())["ids"].values():
+        for status, count in per_id.get("segment", {}).items():
+            segments[status] = segments.get(status, 0) + count
+    logger.info("  %d videos, segment answers: %s", found, dict(sorted(segments.items())))
+    if segments.get("206", 0) == 0:
+        problems.append("no segment was resumed with a Range: the scenario did not cut anything")
     return problems
 
 
