@@ -290,3 +290,58 @@ async def test_a_heartbeat_without_the_download_leaves_it_to_go_stale(api: Api) 
         i=download_id,
     )
     assert rows == [(True,)]
+
+
+# --- деление RPS по потокам (5.13) ----------------------------------------------------------
+
+
+async def rps_of(api: Api, worker_id: int, headers: dict[str, str]) -> float:
+    return (await beat(api, worker_id, headers)).json()["rps_quota"]
+
+
+async def test_the_rps_quota_follows_the_threads_of_online_workers(api: Api) -> None:
+    await sql(api, "UPDATE workers SET status = 'offline'")
+    small, small_h = await register(api, "hb-t16")
+    medium, medium_h = await register(api, "hb-t32")
+    large, large_h = await register(api, "hb-t64")
+    for worker_id, threads in ((small, 16), (medium, 32), (large, 64)):
+        await sql(api, "UPDATE workers SET threads = :t WHERE id = :i", t=threads, i=worker_id)
+
+    quotas = [
+        await rps_of(api, small, small_h),
+        await rps_of(api, medium, medium_h),
+        await rps_of(api, large, large_h),
+    ]
+    assert quotas == [pytest.approx(30 * 16 / 112), pytest.approx(30 * 32 / 112), 30 * 64 / 112]
+    assert sum(quotas) == pytest.approx(30.0)
+
+
+async def test_when_an_agent_goes_offline_the_others_get_more_at_their_next_heartbeat(
+    api: Api,
+) -> None:
+    await sql(api, "UPDATE workers SET status = 'offline'")
+    first, first_h = await register(api, "hb-leave1")
+    second, _ = await register(api, "hb-leave2")
+    for worker_id in (first, second):
+        await sql(api, "UPDATE workers SET threads = 16 WHERE id = :i", i=worker_id)
+    assert await rps_of(api, first, first_h) == pytest.approx(15.0)
+    await sql(api, "UPDATE workers SET status = 'offline' WHERE id = :i", i=second)
+    assert await rps_of(api, first, first_h) == pytest.approx(30.0)
+
+
+async def test_a_new_agent_takes_its_share_from_the_others(api: Api) -> None:
+    await sql(api, "UPDATE workers SET status = 'offline'")
+    first, first_h = await register(api, "hb-join1")
+    await sql(api, "UPDATE workers SET threads = 32 WHERE id = :i", i=first)
+    assert await rps_of(api, first, first_h) == pytest.approx(30.0)
+    joined, _ = await register(api, "hb-join2")
+    await sql(api, "UPDATE workers SET threads = 32 WHERE id = :i", i=joined)
+    assert await rps_of(api, first, first_h) == pytest.approx(15.0)
+
+
+async def test_a_disabled_agent_still_gets_a_valid_quota(api: Api) -> None:
+    await sql(api, "UPDATE workers SET status = 'offline'")
+    worker_id, headers = await register(api, "hb-disabled")
+    await sql(api, "UPDATE workers SET status = 'disabled' WHERE id = :i", i=worker_id)
+    quota = await rps_of(api, worker_id, headers)
+    assert 0 < quota <= 30.0

@@ -84,14 +84,12 @@ async def set_token_hash(session: AsyncSession, worker_id: int, token_hash: str)
     )
 
 
-async def count_online(session: AsyncSession) -> int:
-    """Сколько агентов сейчас online (на них делится общий лимит запросов)."""
-    return int(
-        await session.scalar(
-            select(func.count()).select_from(Worker).where(Worker.status == WorkerStatus.ONLINE)
-        )
-        or 0
+async def online_threads(session: AsyncSession) -> dict[int, int]:
+    """Потоки агентов online: id → threads. По ним делится общий лимит запросов."""
+    rows = await session.execute(
+        select(Worker.id, Worker.threads).where(Worker.status == WorkerStatus.ONLINE)
     )
+    return {worker_id: threads for worker_id, threads in rows}
 
 
 async def mark_silent_offline(
