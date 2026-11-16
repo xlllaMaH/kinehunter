@@ -74,8 +74,11 @@ class Coordinator:
 
 
 class Harness:
-    def __init__(self, script: Script, *, threads: int = 8, **ctx_kwargs: object) -> None:
+    def __init__(
+        self, script: Script, *, threads: int = 8, delay: float = 0.002, **ctx_kwargs: object
+    ) -> None:
         self.script = script
+        self.delay = delay
         self.requests: list[str] = []
         self.active = 0
         self.max_active = 0
@@ -95,7 +98,7 @@ class Harness:
             self.active += 1
             self.max_active = max(self.max_active, self.active)
             try:
-                await asyncio.sleep(0.002)
+                await asyncio.sleep(self.delay)
                 parts = request.url.path.strip("/").split("/")
                 kind = "manifest" if parts[-1] == "master.m3u8" else "page"
                 reply = self.script(int(parts[0]), kind)
@@ -496,3 +499,32 @@ async def test_the_pause_before_the_last_attempt_is_not_taken_after_it() -> None
     h = Harness(lambda i, k: httpx.Response(503))
     await h.run(chunk(0, 0))
     assert len(h.pauses) == 3  # 4 попыток: пауза между ними, а после последней не ждём
+
+
+# --- смена потоков на ходу (5.23) -----------------------------------------------------------
+
+
+async def test_more_threads_from_a_heartbeat_speed_up_the_block_that_is_already_running() -> None:
+    h = Harness(all_missing, threads=2, delay=0.02)
+    task = asyncio.create_task(h.run(chunk(0, 119)))
+    await asyncio.sleep(0.15)
+    before = h.max_active
+    h.state.threads = 12  # как после heartbeat с новым значением
+    await asyncio.sleep(0.15)
+    assert before == 2
+    assert h.max_active > 2
+    assert h.max_active <= 12
+    assert await task is BlockOutcome.COMPLETED
+
+
+async def test_fewer_threads_from_a_heartbeat_take_effect_in_the_running_block() -> None:
+    h = Harness(all_missing, threads=10, delay=0.02)
+    task = asyncio.create_task(h.run(chunk(0, 159)))
+    await asyncio.sleep(0.1)
+    assert h.max_active > 3
+    h.state.threads = 2
+    await asyncio.sleep(0.15)  # идущие проверки заканчиваются, новые берутся по двое
+    h.max_active = h.active  # дальше считаем заново
+    await asyncio.sleep(0.15)
+    assert h.max_active <= 2
+    assert await task is BlockOutcome.COMPLETED

@@ -31,6 +31,7 @@ from agent.extractor import extract_page
 from agent.heartbeat import AgentState
 from agent.ratelimit import RateLimiter
 from agent.registration import wait_or_stop
+from agent.runtime import AdjustableLimit
 from agent.target import TargetClient, TargetResponse, TargetUnavailableError
 
 logger = logging.getLogger("agent.block")
@@ -146,7 +147,8 @@ async def _run_checks(
     ctx: BlockContext, chunk: ChunkLease, buffer: ResultBuffer
 ) -> BlockOutcome | None:
     """Раздаёт id по проверкам, не больше `threads` одновременно. None: все id раздано."""
-    semaphore = asyncio.Semaphore(max(1, ctx.state.threads))
+    # предел читается из состояния при каждом id: смена threads по heartbeat действует сразу (5.23)
+    semaphore = AdjustableLimit(lambda: ctx.state.threads)
 
     async def one(external_id: int) -> None:
         try:
