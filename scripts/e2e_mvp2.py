@@ -128,7 +128,7 @@ class Stand:
                 status=JobStatus.RUNNING,
                 first_chunks=first_chunks,
             )
-        logger.info("  job %d: [%d, %s], %d chunks", job_id, start, end or "∞", chunks)
+        logger.info("  job %d: [%d, %s], %d chunks", job_id, start, end or "inf", chunks)
         return job_id
 
     async def stop_job(self, job_id: int) -> None:
@@ -349,6 +349,50 @@ async def cut_download(stand: Stand) -> list[str]:
     logger.info("  %d videos, segment answers: %s", found, dict(sorted(segments.items())))
     if segments.get("206", 0) == 0:
         problems.append("no segment was resumed with a Range: the scenario did not cut anything")
+    return problems
+
+
+# --- 5.29 ---------------------------------------------------------------------------------
+
+
+async def measure_rps(stand: Stand, seconds: float) -> float:
+    """Суммарный RPS всех агентов к моку за окно (все запросы, в том числе отказы 429)."""
+    before = (await stand.stats())["total"]
+    started = time.monotonic()
+    await asyncio.sleep(seconds)
+    after = (await stand.stats())["total"]
+    return (after - before) / (time.monotonic() - started)
+
+
+@scenario("storm", "5.29")
+async def rate_limit_storm(stand: Stand) -> list[str]:
+    """Шторм 429: суммарный RPS резко падает, после шторма восстанавливается."""
+    job = await stand.new_job(5_000_000, None, chunk_size=2000, name="e2e2 storm")
+    await asyncio.sleep(45)  # агенты разгоняются
+    baseline = await measure_rps(stand, 15)
+    await stand.scenario("rate_limit_storm")
+    storm = [await measure_rps(stand, 15), await measure_rps(stand, 15)]
+    await stand.scenario("normal")
+    recovery = [await measure_rps(stand, 15) for _ in range(5)]
+    await stand.stop_job(job)
+    logger.info(
+        "  rps: baseline %.1f, storm %s, recovery %s",
+        baseline,
+        [round(v, 1) for v in storm],
+        [round(v, 1) for v in recovery],
+    )
+
+    problems: list[str] = []
+    if baseline < 10:
+        problems.append(f"the baseline is too low to judge ({baseline:.1f} rps)")
+    if max(storm) > baseline * 0.5:
+        problems.append(
+            f"the storm did not slow the agents down: {max(storm):.1f} vs {baseline:.1f}"
+        )
+    if min(recovery[-2:]) < baseline * 0.8:
+        problems.append(f"the rate did not recover: {recovery[-2:]} vs baseline {baseline:.1f}")
+    if recovery[0] >= baseline * 0.8:
+        problems.append("the recovery was not gradual (the rate came back at once)")
     return problems
 
 
