@@ -154,6 +154,16 @@ class Stand:
         raise TimeoutError(f"job {job_id} did not finish in {within_s:.0f} s")
 
 
+async def poll(check: Callable[[], Awaitable[bool]], within_s: float, every_s: float = 2.0) -> bool:
+    """Ждёт, пока `check` не вернёт True; False, если не дождались за `within_s`."""
+    deadline = time.monotonic() + within_s
+    while time.monotonic() < deadline:
+        if await check():
+            return True
+        await asyncio.sleep(every_s)
+    return False
+
+
 Scenario = Callable[[Stand], Awaitable[list[str]]]
 SCENARIOS: dict[str, tuple[str, Scenario]] = {}
 
@@ -393,6 +403,78 @@ async def rate_limit_storm(stand: Stand) -> list[str]:
         problems.append(f"the rate did not recover: {recovery[-2:]} vs baseline {baseline:.1f}")
     if recovery[0] >= baseline * 0.8:
         problems.append("the recovery was not gradual (the rate came back at once)")
+    return problems
+
+
+# --- 5.30 ---------------------------------------------------------------------------------
+
+
+async def blocks_taken(stand: Stand, job: int, worker: str) -> int:
+    return int(
+        await stand.scalar(
+            "SELECT count(*) FROM range_chunks c JOIN workers w ON w.id = c.leased_by "
+            "WHERE c.job_id = :j AND w.name = :w",
+            j=job,
+            w=worker,
+        )
+    )
+
+
+async def holds_a_block(stand: Stand, job: int, worker: str) -> bool:
+    return bool(
+        await stand.scalar(
+            "SELECT count(*) FROM range_chunks c JOIN workers w ON w.id = c.leased_by "
+            "WHERE c.job_id = :j AND w.name = :w AND c.status = 'leased'",
+            j=job,
+            w=worker,
+        )
+    )
+
+
+@scenario("disk-full", "5.30")
+async def disk_full(stand: Stand) -> list[str]:
+    """worker-03 заполнил tmpfs: блоков не берёт, остальные работают; освободили место: вернулся."""
+    job = await stand.new_job(6_000_000, None, chunk_size=200, name="e2e2 disk full")
+    await asyncio.sleep(20)
+    # оставляем свободными ~40 МБ: ниже порога стенда в 100 МБ
+    await stand.exec_in(
+        "worker-03",
+        "free=$(df -m /data | tail -1 | awk '{print $4}'); "
+        "dd if=/dev/zero of=/data/fill bs=1M count=$((free - 40)) 2>/dev/null",
+    )
+    try:
+
+        async def finished_its_block() -> bool:
+            return not await holds_a_block(stand, job, "worker-03")
+
+        await poll(finished_its_block, within_s=90)  # доделывает блок, который уже в работе
+        full_before = await blocks_taken(stand, job, "worker-03")
+        others_before = sum([await blocks_taken(stand, job, w) for w in WORKERS[:2]])
+        await asyncio.sleep(50)
+        full_after = await blocks_taken(stand, job, "worker-03")
+        others_after = sum([await blocks_taken(stand, job, w) for w in WORKERS[:2]])
+        logger.info(
+            "  while full: worker-03 %d -> %d blocks, the others %d -> %d",
+            full_before,
+            full_after,
+            others_before,
+            others_after,
+        )
+    finally:
+        await stand.exec_in("worker-03", "rm -f /data/fill")
+
+    problems: list[str] = []
+    if full_after != full_before:
+        problems.append("worker-03 took a block while its disk was full")
+    if others_after - others_before < 2:
+        problems.append("the other agents did not keep working")
+
+    async def took_a_new_block() -> bool:
+        return await blocks_taken(stand, job, "worker-03") > full_after
+
+    if not await poll(took_a_new_block, within_s=60):
+        problems.append("worker-03 did not come back after the space was freed")
+    await stand.stop_job(job)
     return problems
 
 
