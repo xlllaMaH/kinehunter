@@ -23,6 +23,7 @@ from agent.ratelimit import RateLimiter, ShareLimiter
 from agent.registration import RegistrationRefusedError, register
 from agent.resources import ResourceCollector
 from agent.runtime import until_stopped
+from agent.storage import cleanup_partials
 from agent.target import TargetClient, make_http_client
 from agent.worker import work_loop
 
@@ -80,6 +81,13 @@ async def serve(
         settings.threads,
     )
     settings.storage_path.mkdir(parents=True, exist_ok=True)
+    cleaned = await asyncio.to_thread(cleanup_partials, settings.storage_path)
+    if cleaned.files:
+        logger.info(
+            "removed %d unfinished download file(s) left by the previous run (%.1f MB)",
+            cleaned.files,
+            cleaned.bytes / 1_000_000,
+        )
     owns_http = http is None
     http = http or httpx.AsyncClient(
         base_url=settings.coordinator_url, timeout=httpx.Timeout(HTTP_TIMEOUT_S)

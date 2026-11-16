@@ -137,3 +137,14 @@ def test_the_limiter_rate_climbs_back_while_the_target_answers_normally() -> Non
     for _ in range(50):
         limiter.report(200)
     assert limiter.aimd_rate > low
+
+
+async def test_serve_removes_unfinished_files_of_the_previous_run(tmp_path: Path) -> None:
+    settings = settings_for(tmp_path)
+    leftover = settings.storage_path / "0" / "42"
+    leftover.mkdir(parents=True)
+    (leftover / "video.mp4.part").write_bytes(b"half a video")
+    stop = asyncio.Event()
+    stop.set()
+    await asyncio.wait_for(serve(settings, stop), timeout=2)
+    assert not (leftover / "video.mp4.part").exists()
