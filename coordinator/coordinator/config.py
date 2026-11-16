@@ -44,6 +44,12 @@ class Settings(BaseSettings):
     # могли прислать heartbeat, и их аренды выглядят истёкшими. Живые агенты успеют их продлить.
     reaper_startup_grace_s: float = Field(default=15.0, ge=0)
 
+    # Producer: дорезает блоки у выполняющихся заданий, пока свободных меньше запаса
+    # (`producer_reserve_per_agent` на каждого агента online)
+    producer_enabled: bool = True
+    producer_interval_s: float = Field(default=5.0, gt=0)
+    producer_reserve_per_agent: int = Field(default=2, ge=1)
+
     @property
     def min_free_bytes(self) -> int:
         return self.min_free_space_mb * 1024 * 1024

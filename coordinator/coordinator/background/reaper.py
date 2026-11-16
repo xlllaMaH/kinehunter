@@ -9,13 +9,13 @@
 
 import asyncio
 import logging
-from contextlib import suppress
 from dataclasses import dataclass, field
 
 from shared.statuses import ItemStatus
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from coordinator.background.loop import run_periodically
 from coordinator.config import Settings
 from coordinator.db.repo import chunks, downloads, events, items, workers
 from coordinator.domain.enums import EventLevel, OperationResult
@@ -116,27 +116,23 @@ async def reaper_loop(
     session_factory: async_sessionmaker[AsyncSession], settings: Settings, stop: asyncio.Event
 ) -> None:
     """Проходы уборки до сигнала остановки. Сбой одного прохода не роняет цикл."""
-    logger.info(
-        "reaper started: every %g s, first pass in %g s",
-        settings.reaper_interval_s,
-        settings.reaper_startup_grace_s,
+
+    async def step() -> None:
+        result = await reap_once(session_factory, settings)
+        if not result.idle:
+            logger.warning(
+                "reaper: offline=%s chunks returned=%d failed=%d items=%d downloads=%d",
+                result.workers_offline,
+                result.chunks_returned,
+                result.chunks_failed,
+                result.items_reset,
+                result.downloads_failed,
+            )
+
+    await run_periodically(
+        "reaper",
+        step,
+        interval_s=settings.reaper_interval_s,
+        startup_grace_s=settings.reaper_startup_grace_s,
+        stop=stop,
     )
-    with suppress(TimeoutError):
-        await asyncio.wait_for(stop.wait(), timeout=settings.reaper_startup_grace_s)
-    while not stop.is_set():
-        try:
-            result = await reap_once(session_factory, settings)
-            if not result.idle:
-                logger.warning(
-                    "reaper: offline=%s chunks returned=%d failed=%d items=%d downloads=%d",
-                    result.workers_offline,
-                    result.chunks_returned,
-                    result.chunks_failed,
-                    result.items_reset,
-                    result.downloads_failed,
-                )
-        except Exception:
-            logger.exception("reaper pass failed")
-        with suppress(TimeoutError):
-            await asyncio.wait_for(stop.wait(), timeout=settings.reaper_interval_s)
-    logger.info("reaper stopped")
