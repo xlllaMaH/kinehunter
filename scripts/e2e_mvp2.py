@@ -22,12 +22,12 @@ from typing import Any
 import httpx
 from coordinator.config import get_settings
 from coordinator.db.session import create_engine, create_session_factory
-from shared.statuses import ItemStatus, JobStatus
+from shared.statuses import ItemStatus
 from sqlalchemy import text
 
 sys.path.insert(0, str(Path(__file__).parent))
 from coordinator.domain.ranges import IdRange  # noqa: E402
-from create_job import create_job  # noqa: E402
+from coordinator.services.jobs import create_job  # noqa: E402
 from e2e_mvp1 import disk_files  # noqa: E402
 
 logger = logging.getLogger("e2e2")
@@ -124,14 +124,15 @@ class Stand:
         self, start: int, end: int | None, chunk_size: int, name: str, first_chunks: int = 6
     ) -> int:
         async with self.factory() as session, session.begin():
-            job_id, chunks = await create_job(
+            job, chunks = await create_job(
                 session,
                 IdRange(start, end),
                 chunk_size=chunk_size,
                 name=name,
-                status=JobStatus.RUNNING,
                 first_chunks=first_chunks,
+                autostart=True,
             )
+            job_id = job.id
         logger.info("  job %d: [%d, %s], %d chunks", job_id, start, end or "inf", chunks)
         return job_id
 

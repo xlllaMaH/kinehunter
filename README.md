@@ -54,7 +54,8 @@ curl localhost:8000/health    # {"status":"ok","postgres":"ok","redis":"ok"}
 
 ```bash
 make seed                                                  # роли, admin, три агента из stand.yaml
-make job ARGS="--range [0,999] --chunk-size 100 --name demo"   # временный скрипт создания задания
+curl -X POST localhost:8000/api/jobs -H 'Content-Type: application/json' \
+  -d '{"name":"demo","range_start":0,"range_end":999,"chunk_size":100,"autostart":true}'
 make logs                                                  # агент берёт блоки и проверяет id
 ```
 
@@ -79,7 +80,6 @@ curl localhost:8001/_admin/expected/16      # эталон мока для id 16
 | `make logs` | логи сервисов |
 | `make migrate` | применить миграции Alembic |
 | `make seed` | роли, пользователь admin, агенты из `stand.yaml` (идемпотентно) |
-| `make job ARGS="…"` | создать задание и блоки (временно, до API заданий этапа 6) |
 | `make e2e` | итоговая проверка MVP-1: задание 0–999 против поднятого стенда, сверка файлов с эталоном мока |
 | `make e2e2 ARGS="kill-agent storm"` | приёмка MVP-2 на стенде (минуты): все три агента, убитый агент, обрывы загрузок, шторм 429, заполненный диск, рестарт координатора; без `ARGS` все сценарии |
 | `make stop-worker-02` / `make start-worker-02` | обрушить агента как отказ (SIGKILL) и вернуть |
@@ -119,7 +119,7 @@ shared/        протокол агента и координатора (Pydant
 coordinator/   FastAPI, модели SQLAlchemy, репозитории, миграции Alembic, seed
 agent/         клиент координатора, регистрация, heartbeat, ресурсы, проверка id, цикл блоков
 mock/          двойник Kinescope: детерминированный каталог, HLS, статистика, эталоны
-scripts/       временные скрипты (create_job.py)
+scripts/       приёмочные прогоны на стенде (e2e_mvp1.py, e2e_mvp2.py), временный set_threads.py
 deploy/        конфиги метрик (этап 8)
 stand.yaml     описание агентов стенда: имена, потоки, лимиты
 ```

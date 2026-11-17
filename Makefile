@@ -1,7 +1,7 @@
 SHELL := bash
 .DEFAULT_GOAL := help
 
-.PHONY: help install up down logs lint fmt test migrate seed job e2e e2e2 stop-worker-02 start-worker-02 threads
+.PHONY: help install up down logs lint fmt test migrate seed e2e e2e2 stop-worker-02 start-worker-02 threads
 
 help: ## Показать список команд
 	@grep -E '^[a-z0-9-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  make %-16s %s\n", $$1, $$2}'
@@ -51,8 +51,6 @@ stop-worker-02: ## Обрушить worker-02 как отказ: SIGKILL без 
 start-worker-02: .env ## Вернуть worker-02 после отказа (данные его тома сохраняются)
 	docker compose up -d --wait worker-02
 
-job: .env ## Создать задание и блоки (временно): make job ARGS="--range [0,999]"
-	set -a && . ./.env && set +a && cd coordinator && uv run python ../scripts/create_job.py $(ARGS)
 
 threads: .env ## Сменить потоки агента (временно): make threads ARGS="worker-02 8"
 	set -a && . ./.env && set +a && cd coordinator && uv run python ../scripts/set_threads.py $(ARGS)

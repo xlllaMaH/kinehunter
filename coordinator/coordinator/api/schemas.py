@@ -1,0 +1,53 @@
+"""Схемы запросов и ответов API для фронта (задания, агенты). Агентские схемы лежат в shared."""
+
+from datetime import datetime
+from typing import Annotated
+
+from pydantic import BaseModel, ConfigDict, Field
+from shared.protocol import MAX_THREADS, CleanLine
+from shared.statuses import JobStatus
+
+from coordinator.domain.limits import JobLimits
+
+
+class ApiModel(BaseModel):
+    """Неизвестные поля в запросе запрещены: опечатка не должна молча теряться."""
+
+    model_config = ConfigDict(extra="forbid")
+
+
+class JobWorkerRef(ApiModel):
+    worker_id: int = Field(gt=0)
+    # потоки агента именно в этом задании; без значения действуют общие
+    threads: int | None = Field(default=None, gt=0, le=MAX_THREADS)
+
+
+class JobCreateRequest(ApiModel):
+    name: Annotated[CleanLine, Field(min_length=1, max_length=200)]
+    range_start: int = Field(default=0, ge=0)
+    range_end: int | None = Field(default=None, ge=0)  # None: бесконечный диапазон
+    chunk_size: int = Field(default=1000, gt=0, le=1_000_000)
+    limits: JobLimits = Field(default_factory=JobLimits)
+    workers: list[JobWorkerRef] = Field(default_factory=list, max_length=100)
+    first_chunks: int = Field(default=10, ge=1, le=1000)
+    autostart: bool = False
+
+
+class JobWorkerOut(ApiModel):
+    worker_id: int
+    threads: int | None
+
+
+class JobOut(ApiModel):
+    id: int
+    name: str
+    range_start: int
+    range_end: int | None
+    status: JobStatus
+    chunk_size: int
+    limits: JobLimits
+    workers: list[JobWorkerOut]
+    started_at: datetime | None
+    finished_at: datetime | None
+    created_at: datetime
+    updated_at: datetime

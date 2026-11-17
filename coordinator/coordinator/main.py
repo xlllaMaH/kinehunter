@@ -6,7 +6,7 @@ from contextlib import asynccontextmanager, suppress
 
 from fastapi import FastAPI
 
-from coordinator.api import errors, health, workers
+from coordinator.api import errors, health, jobs, workers
 from coordinator.background.producer import producer_loop
 from coordinator.background.reaper import reaper_loop
 from coordinator.config import Settings, get_settings
@@ -45,6 +45,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     application = FastAPI(title="Video discovery coordinator", lifespan=lifespan)
     errors.install(application)
     application.include_router(health.router)
+    application.include_router(jobs.router)
     application.include_router(workers.router)
     application.include_router(workers.agent_router)
     return application
