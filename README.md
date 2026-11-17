@@ -41,20 +41,28 @@ Kinescope; переход на настоящий kinescope.io запланир�
 
 ```bash
 make install                  # зависимости (uv sync)
-make up                       # поднимает postgres, redis, миграции, координатор, мок и агента
-curl localhost:8000/health    # {"status":"ok","postgres":"ok","redis":"ok"}
+make up                       # сертификат, postgres, redis, миграции, координатор, nginx, мок, агенты
+curl --cacert deploy/certs/server.crt https://localhost:8443/health
+                              # {"status":"ok","postgres":"ok","redis":"ok"}
 ```
 
-`make up` сам создаёт `.env` из `.env.example`. Перед настоящим запуском смените в нём
-`POSTGRES_PASSWORD`, `ADMIN_PASSWORD` и `AGENT_ENROLLMENT_KEY` (значения `change-me` годятся
-только для локальной разработки). Если порт 5432 на вашей машине занят, поставьте
+`make up` сам создаёт `.env` из `.env.example` и самоподписанный сертификат в `deploy/certs/`
+(`make certs`). Перед запуском смените в `.env` `POSTGRES_PASSWORD`, `ADMIN_PASSWORD`,
+`AGENT_ENROLLMENT_KEY` и задайте `JWT_SECRET` (не короче 32 случайных символов, значение-заглушка
+из `.env.example` координатор не принимает). Если порт 5432 на вашей машине занят, поставьте
 `POSTGRES_PORT=5433` и при запуске скриптов вне Docker укажите тот же порт в `DATABASE_URL`.
 
 ### Прогнать задание
 
 ```bash
 make seed                                                  # роли, admin, три агента из stand.yaml
-curl -X POST localhost:8000/api/jobs -H 'Content-Type: application/json' \
+# вход (cookie access_token, httpOnly, и csrf_token); на изменяющих запросах нужен заголовок
+# X-CSRF-Token со значением cookie csrf_token
+CURL='curl --cacert deploy/certs/server.crt -b jar -c jar'
+$CURL -X POST https://localhost:8443/api/auth/login -H 'Content-Type: application/json' \
+  -d '{"username":"admin","password":"<ADMIN_PASSWORD>"}'
+$CURL -X POST https://localhost:8443/api/jobs -H 'Content-Type: application/json' \
+  -H "X-CSRF-Token: $(awk '$6=="csrf_token"{print $7}' jar)" \
   -d '{"name":"demo","range_start":0,"range_end":999,"chunk_size":100,"autostart":true}'
 make logs                                                  # агент берёт блоки и проверяет id
 ```
@@ -91,7 +99,8 @@ curl localhost:8001/_admin/expected/16      # эталон мока для id 16
 
 | Сервис | Порт на хосте | Что это |
 | --- | --- | --- |
-| `coordinator` | 8000 (`COORDINATOR_PORT`) | API, документация FastAPI на `/docs` |
+| `proxy` (nginx) | 8443 (`HTTPS_PORT`) | единственный вход снаружи: HTTPS с самоподписанным сертификатом, дальше API координатора (документация FastAPI на `/docs`) |
+| `coordinator` | нет (только внутри сети) | API; агенты ходят к нему через `proxy` по HTTPS и верят ровно его сертификату |
 | `mock-origin` | 8001 (`MOCK_PORT`) | двойник Kinescope: страницы, HLS, служебные `/_admin/*`, сценарии сбоев |
 | `toxiproxy` | 8474 (`TOXIPROXY_PORT`, только localhost) | сетевые сбои между агентами и моком; для агентов он и есть хост `mock` |
 | `postgres` | `POSTGRES_PORT` | источник истины |

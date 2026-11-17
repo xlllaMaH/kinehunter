@@ -1,7 +1,7 @@
 SHELL := bash
 .DEFAULT_GOAL := help
 
-.PHONY: help install up down logs lint fmt test migrate seed e2e e2e2 stop-worker-02 start-worker-02
+.PHONY: help install up down logs lint fmt test migrate seed e2e e2e2 stop-worker-02 start-worker-02 certs certs-renew
 
 help: ## Показать список команд
 	@grep -E '^[a-z0-9-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  make %-16s %s\n", $$1, $$2}'
@@ -13,7 +13,15 @@ help: ## Показать список команд
 install: ## Поставить зависимости (uv sync)
 	uv sync
 
-up: .env ## Поднять стенд и применить миграции (docker compose up -d --wait)
+deploy/certs/server.crt:
+	bash deploy/make-certs.sh
+
+certs: deploy/certs/server.crt ## Самоподписанный сертификат для HTTPS (один раз, make up делает сам)
+
+certs-renew: ## Выпустить новый сертификат взамен прежнего (потом make up пересоздаст nginx и агентов)
+	bash deploy/make-certs.sh --force
+
+up: .env deploy/certs/server.crt ## Поднять стенд и применить миграции (docker compose up -d --wait)
 	docker compose up -d --wait
 	@# up --wait не ждёт одноразовый migrate: ждём сами, код выхода миграции становится кодом make
 	docker compose wait migrate

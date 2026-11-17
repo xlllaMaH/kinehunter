@@ -3,6 +3,7 @@
 import asyncio
 import logging
 import signal
+import ssl
 import sys
 from contextlib import suppress
 
@@ -36,6 +37,22 @@ HTTP_TIMEOUT_S = 10.0
 def configure_logging(level: str, *, service: str = "agent") -> None:
     """JSON-логи с маскированием секретов (6.22), httpx приглушён: он печатает адреса."""
     logs.configure_logging(service=service, level=level)
+
+
+def coordinator_tls(settings: AgentSettings) -> ssl.SSLContext | bool:
+    """Проверка сертификата координатора (6.23).
+
+    С `COORDINATOR_CA_FILE` доверяем только этому сертификату и никаким другим; без него обычная
+    проверка по системным центрам. Проверку имени и срока сертификата отключать нельзя.
+    """
+    if settings.coordinator_url.startswith("http://"):
+        logger.warning(
+            "coordinator URL is not HTTPS: the agent token and results travel unencrypted"
+        )
+        return True
+    if settings.coordinator_ca_file is None:
+        return True
+    return ssl.create_default_context(cafile=str(settings.coordinator_ca_file))
 
 
 def install_stop_handlers(stop: asyncio.Event) -> None:
@@ -85,7 +102,9 @@ async def serve(
         )
     owns_http = http is None
     http = http or httpx.AsyncClient(
-        base_url=settings.coordinator_url, timeout=httpx.Timeout(HTTP_TIMEOUT_S)
+        base_url=settings.coordinator_url,
+        timeout=httpx.Timeout(HTTP_TIMEOUT_S),
+        verify=coordinator_tls(settings),
     )
     try:
         client = CoordinatorClient(http, enrollment_key=settings.enrollment_key.get_secret_value())

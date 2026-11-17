@@ -97,7 +97,7 @@ class Stand:
     async def reset(self) -> None:
         """Чистое начало сценария: прежние задания остановлены, мок спокоен, все агенты живы."""
         await self.execute("UPDATE jobs SET status = 'stopped' WHERE status = 'running'")
-        await self.compose("up", "-d", "--wait", "coordinator", "toxiproxy", *WORKERS)
+        await self.compose("up", "-d", "--wait", "coordinator", "proxy", "toxiproxy", *WORKERS)
         # хранилище worker-03 это tmpfs на 500 МБ: видео прежних сценариев копились бы в нём и
         # занимали место следующим. Чистим только если это действительно tmpfs.
         await self.exec_in(

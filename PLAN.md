@@ -52,7 +52,7 @@
 | БД | PostgreSQL 16, SQLAlchemy 2.0 (async, asyncpg), Alembic |
 | Кэш / live | Redis |
 | Фронт | React + Vite + TypeScript, TanStack Query |
-| Инфра | Docker, docker-compose, Caddy (TLS), Toxiproxy (сетевые сбои) |
+| Инфра | Docker, docker-compose, nginx (TLS-прокси; вместо Caddy по решению пользователя), Toxiproxy (сетевые сбои) |
 | Наблюдаемость | prometheus_client, VictoriaMetrics + vmagent + vmalert, Grafana, node_exporter |
 | Бонус (этап 11) | MinIO (S3), aioboto3 |
 
@@ -138,7 +138,8 @@ video-discovery/
 │   ├── grafana/              # дашборды и provisioning
 │   ├── victoriametrics/      # scrape-конфиг, алерты
 │   ├── toxiproxy.json        # сетевые сбои между агентами и моком
-│   └── Caddyfile             # TLS
+│   ├── nginx.conf            # TLS-прокси перед координатором
+│   └── make-certs.sh         # самоподписанный сертификат (make certs)
 │
 ├── scripts/                  # create_job.py (временно), chaos-*.sh, demo.sh
 └── docs/                     # архитектура, API, руководство, диаграммы
@@ -543,7 +544,7 @@ SIGTERM: перестать брать новое, отправить после
 - [x] **6.20** `require_role('operator')` на эндпоинтах
 - [x] **6.21** `audit_log` всех действий пользователей
 - [x] **6.22** structlog JSON с полями ТЗ + фильтр маскирования секретов
-- [ ] **6.23** Caddy с TLS перед координатором; агенты тоже ходят по HTTPS
+- [x] **6.23** Прокси с TLS перед координатором; агенты тоже ходят по HTTPS (по решению пользователя вместо Caddy взят официальный nginx, сертификат самоподписанный, порт 8000 закрыт, снаружи только 8443)
 
 **Тесты**
 
@@ -565,7 +566,7 @@ SIGTERM: перестать брать новое, отправить после
 - [ ] **7.08** Results: таблица items, фильтры, экспорт, «повторить ошибочные»
 - [ ] **7.09** Events и Audit с поиском
 - [ ] **7.10** Проверка на ширине телефона
-- [ ] **7.11** Сборка в nginx-контейнер за Caddy
+- [ ] **7.11** Сборка в nginx-контейнер за TLS-прокси
 
 ## Этап 8. Метрики и дашборды
 

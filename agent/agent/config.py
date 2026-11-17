@@ -14,6 +14,9 @@ class AgentSettings(BaseSettings):
 
     worker_name: str = Field(min_length=1, max_length=100)
     coordinator_url: str
+    # Файл с сертификатом координатора (самоподписанный): агент верит именно ему, а не системным
+    # центрам. Без файла проверка идёт по системным (обычный HTTPS с настоящим сертификатом).
+    coordinator_ca_file: Path | None = None
     # Столько проверок id и загрузок агент ведёт одновременно (задаёт стенд, см. stand.yaml)
     threads: int = Field(gt=0, le=1024)
     storage_path: Path
