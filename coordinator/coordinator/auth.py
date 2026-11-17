@@ -35,6 +35,8 @@ class TokenClaims:
     user_id: int
     expires_at: int
     csrf: str
+    # Когда пользователь ввёл пароль: продления его не сдвигают, от него считается потолок сессии
+    auth_time: int
 
 
 def hash_password(password: str) -> str:
@@ -70,17 +72,31 @@ def new_csrf_token() -> str:
     return secrets.token_urlsafe(24)
 
 
+def token_lifetime(settings: Settings, auth_time: int, now: int) -> int:
+    """Сколько секунд проживёт токен, выданный сейчас: обычный срок, но не дальше потолка сессии
+    (от момента ввода пароля). Ноль или меньше значит, что сессию продлевать уже нельзя."""
+    return min(settings.jwt_ttl_s, auth_time + settings.jwt_max_session_s - now)
+
+
 def create_token(
-    settings: Settings, user_id: int, *, csrf: str | None = None, now: float | None = None
+    settings: Settings,
+    user_id: int,
+    *,
+    csrf: str | None = None,
+    now: float | None = None,
+    auth_time: int | None = None,
 ) -> str:
+    """Новый токен. Без `auth_time` это вход по паролю, с ним это продление прежней сессии."""
     secret = secret_of(settings)
     if secret is None:
         raise RuntimeError("JWT_SECRET is not configured")
     issued = int(time.time() if now is None else now)
+    started = issued if auth_time is None else auth_time
     payload = {
         "sub": str(user_id),
         "iat": issued,
-        "exp": issued + settings.jwt_ttl_s,
+        "exp": issued + token_lifetime(settings, started, issued),
+        "auth_time": started,
         "jti": secrets.token_urlsafe(8),
         "csrf": csrf or new_csrf_token(),
     }
@@ -100,7 +116,11 @@ def read_token(settings: Settings, token: str) -> TokenClaims:
             options={"require": ["exp", "iat", "sub", "csrf"]},
         )
         return TokenClaims(
-            user_id=int(data["sub"]), expires_at=int(data["exp"]), csrf=str(data["csrf"])
+            user_id=int(data["sub"]),
+            expires_at=int(data["exp"]),
+            csrf=str(data["csrf"]),
+            # у токенов, выданных до появления продления, поля нет: считаем от выдачи
+            auth_time=int(data.get("auth_time", data["iat"])),
         )
     except (jwt.PyJWTError, ValueError, TypeError) as exc:
         raise TokenError("invalid token") from exc

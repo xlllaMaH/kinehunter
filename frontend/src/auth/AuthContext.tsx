@@ -6,6 +6,7 @@ import type { ReactNode } from "react";
 import { api, onUnauthorized, toApiError, unwrap } from "../api/client";
 import { setCsrfToken } from "../api/csrf";
 import type { components } from "../api/schema";
+import { startKeepAlive } from "./keepAlive";
 import { hasRole, highestRole } from "./roles";
 import type { Role } from "./roles";
 
@@ -64,6 +65,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     // eslint-disable-next-line react-hooks/set-state-in-effect
     void fetchMe();
   }, [fetchMe]);
+
+  // Пока человек работает, сессия продлевается (сервер ограничивает общую длину сессии)
+  const signedIn = state.status === "user";
+  useEffect(() => {
+    if (!signedIn) return;
+    return startKeepAlive(() => unwrap(api.POST("/api/auth/refresh")));
+  }, [signedIn]);
 
   const reload = useCallback(() => {
     setState({ status: "loading" });

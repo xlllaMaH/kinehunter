@@ -1,9 +1,11 @@
 """Вход и выход пользователей веб-интерфейса (6.18). Токен живёт в httpOnly cookie."""
 
 import logging
+import time
 from datetime import UTC, datetime
+from typing import Annotated
 
-from fastapi import APIRouter, Request, Response
+from fastapi import APIRouter, Cookie, Request, Response
 from redis.asyncio import Redis
 from sqlalchemy import select
 
@@ -42,11 +44,14 @@ async def _count_failure(redis: Redis, key: str, lockout_s: int) -> None:
         logger.warning("login: cannot count the failure: %s", type(exc).__name__)
 
 
-def set_login_cookie(response: Response, settings: Settings, token: str, csrf: str) -> None:
+def set_login_cookie(
+    response: Response, settings: Settings, token: str, csrf: str, max_age: int | None = None
+) -> None:
+    max_age = settings.jwt_ttl_s if max_age is None else max_age
     response.set_cookie(
         auth.ACCESS_COOKIE,
         token,
-        max_age=settings.jwt_ttl_s,
+        max_age=max_age,
         httponly=True,  # скрипт страницы токен не прочтёт
         secure=settings.cookie_secure,
         samesite="strict",
@@ -56,7 +61,7 @@ def set_login_cookie(response: Response, settings: Settings, token: str, csrf: s
     response.set_cookie(
         auth.CSRF_COOKIE,
         csrf,
-        max_age=settings.jwt_ttl_s,
+        max_age=max_age,
         httponly=False,
         secure=settings.cookie_secure,
         samesite="strict",
@@ -116,6 +121,35 @@ async def logout(response: Response, _: CurrentUser) -> None:
     отзывается."""
     response.delete_cookie(auth.ACCESS_COOKIE, path="/")
     response.delete_cookie(auth.CSRF_COOKIE, path="/")
+
+
+@router.post("/refresh", response_model=UserOut)
+async def refresh(
+    request: Request,
+    response: Response,
+    user: CurrentUser,
+    access_token: Annotated[str | None, Cookie()] = None,
+) -> UserOut:
+    """Продление сессии: новый токен с тем же CSRF-токеном и тем же временем входа. Вызывается,
+    пока человек работает; дальше потолка `jwt_max_session_s` от ввода пароля продлить нельзя
+    (401, нужен вход). Нужен действующий токен: просроченный не воскресить."""
+    settings: Settings = request.app.state.settings
+    assert access_token is not None  # CurrentUser уже проверил cookie
+    claims = auth.read_token(settings, access_token)
+    now = int(time.time())
+    lifetime = auth.token_lifetime(settings, claims.auth_time, now)
+    if lifetime <= 0:
+        raise ApiError(401, "session_expired", "the session is too old, log in again")
+    token = auth.create_token(
+        settings, user.id, csrf=claims.csrf, now=now, auth_time=claims.auth_time
+    )
+    set_login_cookie(response, settings, token, claims.csrf, max_age=lifetime)
+    return UserOut(
+        id=user.id,
+        username=user.username,
+        roles=sorted(r.value for r in user.roles),
+        csrf_token=claims.csrf,
+    )
 
 
 @router.get("/me", response_model=UserOut)
