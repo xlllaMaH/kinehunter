@@ -16,12 +16,13 @@ import { NavLink as RouterLink, Route, Routes } from "react-router-dom";
 import { useAuth } from "../auth/AuthContext";
 import { ROLE_LABELS } from "../auth/roles";
 import { NAV_ITEMS } from "../nav";
+import { AuditPage } from "../pages/AuditPage";
 import { DashboardPage } from "../pages/DashboardPage";
+import { EventsPage } from "../pages/EventsPage";
 import { JobDetailPage } from "../pages/JobDetailPage";
 import { JobsPage } from "../pages/JobsPage";
 import { ResultsPage } from "../pages/ResultsPage";
 import { WorkersPage } from "../pages/WorkersPage";
-import { Placeholder } from "../pages/Placeholder";
 import { LiveBadge } from "../stream/LiveBadge";
 
 const SCHEMES = ["auto", "light", "dark"] as const;
@@ -98,13 +99,10 @@ export function Shell() {
           <Route path="/" element={<DashboardPage />} />
           <Route path="/workers" element={<WorkersPage />} />
           <Route path="/results" element={<ResultsPage />} />
+          <Route path="/events" element={<EventsPage />} />
+          <Route path="/audit" element={<AuditPage />} />
           <Route path="/jobs" element={<JobsPage />} />
           <Route path="/jobs/:id" element={<JobDetailPage />} />
-          {items
-            .filter((item) => !["/", "/jobs", "/workers", "/results"].includes(item.path))
-            .map((item) => (
-              <Route key={item.path} path={item.path} element={<Placeholder title={item.label} />} />
-            ))}
           <Route path="*" element={<Text>Страница не найдена</Text>} />
         </Routes>
       </AppShell.Main>

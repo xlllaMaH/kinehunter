@@ -9,9 +9,9 @@ import { JobControls } from "../jobs/JobControls";
 import { LimitsForm } from "../jobs/LimitsForm";
 import { useJob } from "../jobs/queries";
 import type { JobDetail } from "../jobs/queries";
+import { EventsView } from "../logs/EventsView";
 import { ResultsView } from "../results/ResultsView";
 import { useStream } from "../stream/StreamContext";
-import { Placeholder } from "./Placeholder";
 
 const TABS = ["overview", "results", "events", "agents"] as const;
 type Tab = (typeof TABS)[number];
@@ -148,7 +148,7 @@ export function JobDetailPage() {
           <ResultsView jobId={job.id} jobStatus={status} />
         </Tabs.Panel>
         <Tabs.Panel value="events" pt="md">
-          <Placeholder title="События" />
+          <EventsView jobId={job.id} />
         </Tabs.Panel>
         <Tabs.Panel value="agents" pt="md">
           <JobAgentsTab job={job} />
