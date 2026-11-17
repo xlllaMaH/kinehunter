@@ -7,6 +7,7 @@ from contextlib import asynccontextmanager, suppress
 from fastapi import FastAPI
 
 from coordinator.api import errors, health, jobs, workers
+from coordinator.background.lifecycle import lifecycle_loop
 from coordinator.background.producer import producer_loop
 from coordinator.background.reaper import reaper_loop
 from coordinator.config import Settings, get_settings
@@ -32,6 +33,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             background.append(asyncio.create_task(reaper_loop(factory, cfg, stop)))
         if cfg.producer_enabled:
             background.append(asyncio.create_task(producer_loop(factory, cfg, stop)))
+        if cfg.lifecycle_enabled:
+            background.append(asyncio.create_task(lifecycle_loop(factory, cfg, stop)))
         try:
             yield
         finally:

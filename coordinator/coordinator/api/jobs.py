@@ -171,3 +171,9 @@ async def start_job(job_id: int, session: SessionDep) -> JobDetail:
 async def resume_job(job_id: int, session: SessionDep) -> JobDetail:
     """Возобновляет приостановленное или остановленное задание с сохранённого места."""
     return await _run_action(session, job_id, jobs_service.resume_job)
+
+
+@router.post("/{job_id}/pause", response_model=JobDetail)
+async def pause_job(job_id: int, session: SessionDep) -> JobDetail:
+    """Мягкая пауза: новые блоки не выдаются, идущие агенты дорабатывают."""
+    return await _run_action(session, job_id, jobs_service.pause_job)

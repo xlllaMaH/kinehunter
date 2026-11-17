@@ -205,6 +205,59 @@ async def resume_job(session: AsyncSession, job_id: int, *, user_id: int | None 
     return await transition(session, job_id, JobStatus.RUNNING, user_id=user_id)
 
 
+async def pause_job(session: AsyncSession, job_id: int, *, user_id: int | None = None) -> Job:
+    """Мягкая пауза: новые блоки не выдаются, идущие блоки агенты дорабатывают.
+
+    running -> pausing, а когда ни одного блока в аренде не осталось, pausing -> paused (здесь же,
+    если блоков в аренде уже нет, иначе это сделает фоновый `settle_jobs`). Повтор паузы ничего не
+    меняет.
+    """
+    job = await get_for_update(session, job_id)
+    if job.status in (JobStatus.PAUSING, JobStatus.PAUSED):
+        return job
+    await transition(session, job_id, JobStatus.PAUSING, user_id=user_id)
+    return await settle_job(session, job_id)
+
+
+async def _has_leased_chunks(session: AsyncSession, job_id: int) -> bool:
+    return (
+        await session.scalar(
+            select(RangeChunk.id)
+            .where(RangeChunk.job_id == job_id, RangeChunk.status == ChunkStatus.LEASED)
+            .limit(1)
+        )
+    ) is not None
+
+
+# Промежуточный статус -> куда задание переходит, когда агенты вернули все блоки
+_SETTLES_TO = {JobStatus.PAUSING: JobStatus.PAUSED, JobStatus.STOPPING: JobStatus.STOPPED}
+
+
+async def settle_job(session: AsyncSession, job_id: int) -> Job:
+    """pausing -> paused и stopping -> stopped, если у задания не осталось блоков в аренде."""
+    job = await get_for_update(session, job_id)
+    target = _SETTLES_TO.get(job.status)
+    if target is None or await _has_leased_chunks(session, job_id):
+        return job
+    return await transition(session, job_id, target, reason="all chunks returned")
+
+
+async def settle_jobs(session: AsyncSession) -> list[int]:
+    """Доводит все промежуточные задания до paused / stopped (фоновый проход)."""
+    ids = list(
+        await session.scalars(
+            select(Job.id).where(Job.status.in_(list(_SETTLES_TO))).order_by(Job.id)
+        )
+    )
+    settled = []
+    for job_id in ids:
+        before = (await get_for_update(session, job_id)).status
+        job = await settle_job(session, job_id)
+        if job.status is not before:
+            settled.append(job_id)
+    return settled
+
+
 # У этих заданий лимиты уже не имеют смысла
 _LOCKED = frozenset({JobStatus.COMPLETED, JobStatus.FAILED})
 
@@ -277,6 +330,9 @@ async def worker_settings(session: AsyncSession, worker: Worker) -> tuple[int, f
 
 
 __all__ = [
+    "pause_job",
+    "settle_job",
+    "settle_jobs",
     "resume_job",
     "start_job",
     "JobConflictError",

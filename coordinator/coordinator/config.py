@@ -55,6 +55,10 @@ class Settings(BaseSettings):
     producer_interval_s: float = Field(default=5.0, gt=0)
     producer_reserve_per_agent: int = Field(default=2, ge=1)
 
+    # Фоновый проход по заданиям: pausing -> paused, stopping -> stopped (и автозавершение, 6.08)
+    lifecycle_enabled: bool = True
+    lifecycle_interval_s: float = Field(default=2.0, gt=0)
+
     @property
     def min_free_bytes(self) -> int:
         return self.min_free_space_mb * 1024 * 1024
