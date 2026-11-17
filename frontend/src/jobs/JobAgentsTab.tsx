@@ -1,4 +1,4 @@
-import { Badge, Button, Group, Stack, Table, Text, TextInput } from "@mantine/core";
+import { Badge, Button, Group, Paper, Stack, Text, TextInput } from "@mantine/core";
 import { useState } from "react";
 
 import { Can } from "../auth/Can";
@@ -10,6 +10,7 @@ import type { JobDetail } from "./queries";
 
 type WorkerRow = NonNullable<ReturnType<typeof useWorkers>["data"]>[number];
 
+// Карточки вместо таблицы: так же удобно на телефоне, где таблица не помещается
 function AgentRow({ job, worker }: { job: JobDetail; worker: WorkerRow }) {
   const { assign, unassign } = useJobWorkers(job.id);
   const link = job.workers.find((w) => w.worker_id === worker.id);
@@ -19,39 +20,35 @@ function AgentRow({ job, worker }: { job: JobDetail; worker: WorkerRow }) {
   const busy = assign.isPending || unassign.isPending;
 
   return (
-    <Table.Tr data-worker-row={worker.id}>
-      <Table.Td>{worker.name}</Table.Td>
-      <Table.Td>
-        <Badge color={status.color} variant="light">
-          {status.label}
-        </Badge>
-      </Table.Td>
-      <Table.Td>
-        {link ? (
-          <Badge variant="light">подключён</Badge>
-        ) : (
-          <Text size="sm" c="dimmed">
-            не подключён
-          </Text>
-        )}
-      </Table.Td>
-      <Table.Td>
+    <Paper withBorder p="sm" data-worker-row={worker.id}>
+      <Stack gap="xs">
+        <Group justify="space-between" wrap="nowrap">
+          <Group gap="xs">
+            <Text fw={600}>{worker.name}</Text>
+            <Badge color={status.color} variant="light">
+              {status.label}
+            </Badge>
+          </Group>
+          {link ? (
+            <Badge variant="light">подключён</Badge>
+          ) : (
+            <Text size="sm" c="dimmed">
+              не подключён
+            </Text>
+          )}
+        </Group>
         <Can min="operator">
-          <TextInput
-            aria-label={`Потоки ${worker.name} в этом задании`}
-            placeholder={`как у агента (${worker.threads})`}
-            inputMode="numeric"
-            size="xs"
-            w={150}
-            value={threads}
-            error={problem}
-            onChange={(e) => setThreads(e.currentTarget.value)}
-          />
-        </Can>
-      </Table.Td>
-      <Table.Td>
-        <Can min="operator">
-          <Group gap="xs" wrap="nowrap">
+          <Group align="flex-start" gap="xs">
+            <TextInput
+              aria-label={`Потоки ${worker.name} в этом задании`}
+              placeholder={`потоки (как у агента: ${worker.threads})`}
+              inputMode="numeric"
+              size="xs"
+              w={{ base: "100%", xs: 200 }}
+              value={threads}
+              error={problem}
+              onChange={(e) => setThreads(e.currentTarget.value)}
+            />
             <Button
               size="xs"
               variant={link ? "default" : "filled"}
@@ -73,8 +70,8 @@ function AgentRow({ job, worker }: { job: JobDetail; worker: WorkerRow }) {
             )}
           </Group>
         </Can>
-      </Table.Td>
-    </Table.Tr>
+      </Stack>
+    </Paper>
   );
 }
 
@@ -89,31 +86,14 @@ export function JobAgentsTab({ job }: { job: JobDetail }) {
           : "Блоки получают только подключённые агенты. Последнего агента снять нельзя."}
       </Text>
       {workers.isLoading && <Text c="dimmed">Загрузка…</Text>}
-      {workers.data && (
-        <Table.ScrollContainer minWidth={640}>
-          <Table verticalSpacing="xs">
-            <Table.Thead>
-              <Table.Tr>
-                <Table.Th>Агент</Table.Th>
-                <Table.Th>Состояние</Table.Th>
-                <Table.Th>В задании</Table.Th>
-                <Table.Th>Потоки в задании</Table.Th>
-                <Table.Th />
-              </Table.Tr>
-            </Table.Thead>
-            <Table.Tbody>
-              {workers.data.map((w) => (
-                // key включает потоки в задании: после сохранения поле обновится из ответа сервера
-                <AgentRow
-                  key={`${w.id}-${job.workers.find((x) => x.worker_id === w.id)?.threads ?? "-"}`}
-                  job={job}
-                  worker={w}
-                />
-              ))}
-            </Table.Tbody>
-          </Table>
-        </Table.ScrollContainer>
-      )}
+      {workers.data?.map((w) => (
+        // key включает потоки в задании: после сохранения поле обновится из ответа сервера
+        <AgentRow
+          key={`${w.id}-${job.workers.find((x) => x.worker_id === w.id)?.threads ?? "-"}`}
+          job={job}
+          worker={w}
+        />
+      ))}
     </Stack>
   );
 }

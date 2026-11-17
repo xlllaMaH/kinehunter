@@ -12,6 +12,7 @@ import {
   Text,
   Title,
 } from "@mantine/core";
+import { useMediaQuery } from "@mantine/hooks";
 import { Link } from "react-router-dom";
 
 import { JobStats } from "../components/JobStats";
@@ -80,6 +81,33 @@ function LiveJobCard({ job }: { job: LiveJob }) {
 }
 
 function WorkersCompact({ workers }: { workers: LiveWorker[] }) {
+  // На телефоне вместо таблицы с боковой прокруткой простые карточки
+  const phone = useMediaQuery("(max-width: 47.99em)", false);
+  if (phone) {
+    return (
+      <Stack gap="xs">
+        {workers.map((w) => {
+          const status = view(WORKER_STATUS, w.status);
+          const cpu = w.resources?.cpu_percent;
+          return (
+            <Paper key={w.id} withBorder p="sm" data-worker-card={w.id}>
+              <Group justify="space-between" wrap="nowrap">
+                <Text fw={600}>{w.name}</Text>
+                <Badge color={status.color} variant="light">
+                  {status.label}
+                </Badge>
+              </Group>
+              <Text size="xs" c="dimmed">
+                CPU {cpu == null ? "—" : `${formatNumber(cpu)}%`} · свободно{" "}
+                {formatBytes(w.resources?.disk_free ?? w.disk_free)} · потоков {formatInt(w.threads)} ·
+                загрузок {formatInt(w.downloads)}
+              </Text>
+            </Paper>
+          );
+        })}
+      </Stack>
+    );
+  }
   return (
     <Table.ScrollContainer minWidth={520}>
       <Table verticalSpacing="xs" highlightOnHover>

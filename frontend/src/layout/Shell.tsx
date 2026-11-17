@@ -60,11 +60,15 @@ export function Shell() {
         <Group h="100%" px="md" justify="space-between" wrap="nowrap">
           <Group wrap="nowrap">
             <Burger opened={opened} onClick={toggle} hiddenFrom="sm" size="sm" aria-label="Меню" />
-            <Title order={4} lineClamp={1}>
+            <Title order={4} lineClamp={1} visibleFrom="sm">
               Поиск и скачивание видео
             </Title>
+            {/* на телефоне длинное название не помещается рядом с кнопками */}
+            <Title order={4} hiddenFrom="sm">
+              Видео
+            </Title>
           </Group>
-          <Group gap="xs" wrap="nowrap">
+          <Group gap="xs" wrap="nowrap" style={{ flexShrink: 0 }}>
             <LiveBadge />
             <ColorSchemeToggle />
             <Text size="sm" visibleFrom="xs">

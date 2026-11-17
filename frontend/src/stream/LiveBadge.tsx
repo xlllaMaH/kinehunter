@@ -1,4 +1,4 @@
-import { Badge } from "@mantine/core";
+import { Badge, Text } from "@mantine/core";
 
 import { useStream } from "./StreamContext";
 import type { StreamStatus } from "./StreamContext";
@@ -14,9 +14,19 @@ const VIEW: Record<StreamStatus, { color: string; label: string }> = {
 export function LiveBadge() {
   const { status } = useStream();
   const { color, label } = VIEW[status];
+  // На узком экране остаётся цветная точка (название связи есть в подсказке и для скринридера)
   return (
-    <Badge color={color} variant="dot" aria-label={`Связь: ${label}`} data-status={status}>
-      {label}
+    <Badge
+      color={color}
+      variant="dot"
+      aria-label={`Связь: ${label}`}
+      title={`Связь: ${label}`}
+      data-status={status}
+      px={6}
+    >
+      <Text span inherit visibleFrom="sm">
+        {label}
+      </Text>
     </Badge>
   );
 }

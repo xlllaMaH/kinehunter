@@ -184,7 +184,7 @@ describe("карточка задания", () => {
     const fetchMock = setup();
     renderWithProviders(<App />, "/jobs/7?tab=agents");
     const ui = userEvent.setup();
-    const row = (await screen.findByText("worker-02")).closest("tr")!;
+    const row = (await screen.findByText("worker-02")).closest("[data-worker-row]") as HTMLElement;
     await ui.type(within(row).getByLabelText(/Потоки worker-02/), "4");
     await ui.click(within(row).getByRole("button", { name: "Подключить" }));
     await waitFor(() =>

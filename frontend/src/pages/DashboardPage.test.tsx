@@ -161,6 +161,24 @@ describe("дашборд", () => {
     expect(dialog).toHaveTextContent("Прогон 0–999");
   });
 
+  it("на узком экране агенты показываются карточками, а не таблицей", async () => {
+    const original = window.matchMedia;
+    window.matchMedia = (query: string) =>
+      ({ ...original(query), matches: query.includes("max-width") }) as MediaQueryList;
+    try {
+      setup(["viewer"]);
+      await showSnapshot();
+      await screen.findByText("Прогон 0–999");
+      const card = document.querySelector("[data-worker-card='1']") as HTMLElement;
+      expect(card).toBeTruthy();
+      expect(card).toHaveTextContent("worker-01");
+      expect(card).toHaveTextContent("37,5%");
+      expect(document.querySelector("table")).toBeNull();
+    } finally {
+      window.matchMedia = original;
+    }
+  });
+
   it("на паузе вместо «Пауза» предлагает «Продолжить»", async () => {
     setup(["operator"]);
     await showSnapshot(snapshot({ status: "paused" }));
