@@ -24,6 +24,7 @@ class Settings(BaseSettings):
     token_rotation_grace_s: float = Field(default=12.0, gt=0)
     jwt_secret: SecretStr | None = None
     jwt_ttl_s: int = Field(default=1800, gt=0)
+    jwt_max_session_s: int = Field(default=28800, gt=0)
     cookie_secure: bool = True
     login_max_failures: int = Field(default=5, ge=1)
     login_lockout_s: int = Field(default=300, gt=0)
@@ -72,6 +73,8 @@ class Settings(BaseSettings):
                 raise ValueError("JWT_SECRET must be at least 32 characters")
             if secret.startswith("change-me"):
                 raise ValueError("JWT_SECRET is still the placeholder from .env.example")
+        if self.jwt_max_session_s < self.jwt_ttl_s:
+            raise ValueError("JWT_MAX_SESSION_S must not be less than JWT_TTL_S")
         if (
             self.agent_enrollment_key is not None
             and not self.agent_enrollment_key.get_secret_value()

@@ -23,6 +23,7 @@ ACTIONS: dict[tuple[str, str], str] = {
     ("POST", "/api/auth/logout"): "auth.logout",
     ("POST", "/api/jobs"): "job.create",
     ("PATCH", "/api/jobs/{job_id}"): "job.update",
+    ("DELETE", "/api/jobs/{job_id}"): "job.delete",
     ("POST", "/api/jobs/{job_id}/start"): "job.start",
     ("POST", "/api/jobs/{job_id}/pause"): "job.pause",
     ("POST", "/api/jobs/{job_id}/resume"): "job.resume",
@@ -47,6 +48,7 @@ _AGENT_SUFFIXES = (
     "/downloads/done",
 )
 _CHANGING = frozenset({"POST", "PUT", "PATCH", "DELETE"})
+_NOT_AUDITED = frozenset({("POST", "/api/auth/refresh")})
 
 
 def route_template(request: Request) -> str | None:
@@ -69,6 +71,8 @@ def is_agent_call(method: str, template: str) -> bool:
 
 def should_audit(request: Request, template: str) -> bool:
     if not template.startswith("/api/") or is_agent_call(request.method, template):
+        return False
+    if (request.method, template) in _NOT_AUDITED:
         return False
     if request.method in _CHANGING:
         return True

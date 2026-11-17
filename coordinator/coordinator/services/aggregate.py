@@ -10,11 +10,11 @@ import time
 from typing import Any
 
 from redis.asyncio import Redis
-from shared.statuses import JobStatus, WorkerStatus
+from shared.statuses import ChunkStatus, DownloadStatus, JobStatus, WorkerStatus
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from coordinator.db.models import Download, File, Item, Job, Worker
+from coordinator.db.models import Download, File, Item, Job, RangeChunk, Worker
 from coordinator.db.repo.jobs import progress_for
 from coordinator.domain.speed import ema, eta_seconds, rate
 from coordinator.services import live
@@ -85,8 +85,70 @@ async def _job_entry(
     }
 
 
-async def _worker_entries(session: AsyncSession, redis: Redis) -> list[dict[str, Any]]:
+async def _work_by_worker(
+    session: AsyncSession, job_names: dict[int, str]
+) -> dict[int, list[dict[str, Any]]]:
+    """Чем занят каждый агент: по заданиям, у которых он держит блок или качает файл.
+
+    Для блока считаем, сколько id в нём уже пройдено; для загрузок число и скачанные байты.
+    Берутся только активные задания (`job_names`): про остановленные на дашборде не пишем.
+    """
+    work: dict[int, dict[int, dict[str, Any]]] = {}
+
+    def entry(worker_id: int, job_id: int) -> dict[str, Any]:
+        return work.setdefault(worker_id, {}).setdefault(
+            job_id,
+            {
+                "job_id": job_id,
+                "job_name": job_names[job_id],
+                "chunks": [],
+                "downloads": 0,
+                "bytes_done": 0,
+            },
+        )
+
+    chunks = await session.execute(
+        select(
+            RangeChunk.leased_by,
+            RangeChunk.job_id,
+            RangeChunk.start,
+            RangeChunk.end,
+            RangeChunk.next_id,
+        )
+        .where(RangeChunk.status == ChunkStatus.LEASED, RangeChunk.job_id.in_(job_names))
+        .order_by(RangeChunk.start)
+    )
+    for worker_id, job_id, start, end, next_id in chunks.all():
+        if worker_id is None:
+            continue
+        entry(worker_id, job_id)["chunks"].append(
+            {"start": start, "end": end, "ids_done": next_id - start, "ids_total": end - start + 1}
+        )
+    downloads = await session.execute(
+        select(
+            Download.worker_id,
+            Item.job_id,
+            func.count(Download.id),
+            func.coalesce(func.sum(Download.bytes_done), 0),
+        )
+        .join(Item, Item.id == Download.item_id)
+        .where(Download.status == DownloadStatus.DOWNLOADING, Item.job_id.in_(job_names))
+        .group_by(Download.worker_id, Item.job_id)
+    )
+    for worker_id, job_id, count, done in downloads.all():
+        if worker_id is None:
+            continue
+        item = entry(worker_id, job_id)
+        item["downloads"] = int(count)
+        item["bytes_done"] = int(done)
+    return {w: sorted(jobs.values(), key=lambda e: e["job_id"]) for w, jobs in work.items()}
+
+
+async def _worker_entries(
+    session: AsyncSession, redis: Redis, job_names: dict[int, str]
+) -> list[dict[str, Any]]:
     entries = []
+    work = await _work_by_worker(session, job_names)
     for w in (await session.scalars(select(Worker).order_by(Worker.name))).all():
         snapshot = await live.load_worker_snapshot(redis, w.id)
         entries.append(
@@ -102,6 +164,7 @@ async def _worker_entries(session: AsyncSession, redis: Redis) -> list[dict[str,
                 "resources": snapshot and snapshot.get("resources"),
                 "downloads": 0 if not snapshot else len(snapshot.get("downloads") or []),
                 "leased_chunks": 0 if not snapshot else snapshot.get("leased_chunks", 0),
+                "work": work.get(w.id, []),
             }
         )
     return entries
@@ -119,7 +182,7 @@ async def collect(
     )
     progress = await progress_for(session, [j.id for j in jobs])
     entries = [await _job_entry(session, redis, j, progress[j.id], now) for j in jobs]
-    workers = await _worker_entries(session, redis)
+    workers = await _worker_entries(session, redis, {j.id: j.name for j in jobs})
     return {
         "ts": now,
         "jobs": entries,

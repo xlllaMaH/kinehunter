@@ -122,7 +122,7 @@ async def create_unchecked(session: AsyncSession, job_id: int, start: int, end: 
     return len((await session.execute(stmt)).all())
 
 
-def _job_is_open_to(worker_id: int):
+def job_is_open_to(worker_id: int):
     """Задание выполняется и либо открыто всем агентам, либо агент в его списке (job_workers)."""
     has_list = exists().where(JobWorker.job_id == Job.id)
     in_list = exists().where(JobWorker.job_id == Job.id, JobWorker.worker_id == worker_id)
@@ -190,7 +190,7 @@ async def lease(
         picked = (
             select(RangeChunk.id)
             .join(Job, Job.id == RangeChunk.job_id)
-            .where(_job_is_open_to(worker_id), condition)
+            .where(job_is_open_to(worker_id), condition)
             .order_by(RangeChunk.job_id, RangeChunk.start)
             .limit(1)
             .with_for_update(skip_locked=True, of=RangeChunk)

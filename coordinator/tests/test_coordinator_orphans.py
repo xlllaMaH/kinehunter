@@ -64,8 +64,15 @@ async def make_worker(session: AsyncSession, name: str) -> int:
     )
 
 
-async def pick(session: AsyncSession, limit: int = 10, older: float = 300) -> list[Orphan]:
-    return await downloads.orphans(session, limit=limit, found_older_than_s=older)
+async def pick(
+    session: AsyncSession, limit: int = 10, older: float = 300, worker: int | None = None
+) -> list[Orphan]:
+    """Что получил бы агент `worker` (по умолчанию новый агент: задания без списка открыты всем)."""
+    if worker is None:
+        worker = await make_worker(
+            session, f"picker-{await scalar(session, 'SELECT gen_random_uuid()')}"
+        )
+    return await downloads.orphans(session, worker_id=worker, limit=limit, found_older_than_s=older)
 
 
 async def test_a_queued_item_is_an_orphan_at_once_with_its_url_and_title(
@@ -91,6 +98,23 @@ async def test_only_items_of_running_jobs_are_given_out(session: AsyncSession) -
     for status in ("paused", "pausing", "stopped", "stopping", "completed", "failed", "created"):
         await make_item(session, await make_job(session, status), 1, "download_queued")
     assert [o.item_id for o in await pick(session)] == [wanted]
+
+
+async def test_a_job_with_an_agent_list_gives_its_orphans_only_to_listed_agents(
+    session: AsyncSession,
+) -> None:
+    """Агент не из списка задания не получает его видео: он мог бы не скачать их (другая цель)
+    и сжёг бы попытки элемента."""
+    listed, stranger = await make_worker(session, "listed"), await make_worker(session, "stranger")
+    restricted, open_job = await make_job(session), await make_job(session)
+    await session.execute(
+        text("INSERT INTO job_workers (job_id, worker_id) VALUES (:j, :w)"),
+        {"j": restricted, "w": listed},
+    )
+    mine = await make_item(session, restricted, 1, "download_queued")
+    anyones = await make_item(session, open_job, 2, "download_queued")
+    assert [o.item_id for o in await pick(session, worker=listed)] == [mine, anyones]
+    assert [o.item_id for o in await pick(session, worker=stranger)] == [anyones]
 
 
 async def test_items_being_downloaded_or_done_or_without_a_file_are_skipped(

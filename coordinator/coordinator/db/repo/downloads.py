@@ -5,13 +5,14 @@ from dataclasses import dataclass
 from datetime import timedelta
 from enum import StrEnum
 
-from shared.statuses import DownloadStatus, ItemStatus, JobStatus
+from shared.statuses import DownloadStatus, ItemStatus
 from sqlalchemy import and_, func, or_, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.sql import text
 
 from coordinator.db.models import Download, File, Item, Job, MediaMetadata
+from coordinator.db.repo.chunks import job_is_open_to
 from coordinator.domain.states import ITEM_RANK
 
 _DOWNLOADABLE = frozenset({ItemStatus.FOUND, ItemStatus.DOWNLOAD_QUEUED, ItemStatus.DOWNLOADING})
@@ -261,7 +262,9 @@ class Orphan:
     title: str | None
 
 
-async def orphans(session: AsyncSession, *, limit: int, found_older_than_s: float) -> list[Orphan]:
+async def orphans(
+    session: AsyncSession, *, worker_id: int, limit: int, found_older_than_s: float
+) -> list[Orphan]:
     """Элементы выполняющихся заданий, которые надо скачать, но которых никто не качает.
 
     Два случая. `download_queued`: загрузку потерял reaper (агент упал или пропал). `found`
@@ -269,6 +272,10 @@ async def orphans(session: AsyncSession, *, limit: int, found_older_than_s: floa
     свежие `found` ещё стоят в очереди у нашедшего их агента, их не отбираем. Элемент без ссылки
     на файл не годится. Скачанные и качаемые прямо сейчас пропускаются; если два агента получат
     один элемент, `claim` пропустит только одного.
+
+    Берутся только задания, открытые этому агенту: без списка агентов у задания это любой агент,
+    иначе только перечисленные (то же правило, что при выдаче блоков). Иначе агент, которому
+    задание не назначено, брал бы его видео, не мог скачать (другая цель) и сжигал попытки.
     """
     busy = (
         select(Download.id)
@@ -287,7 +294,7 @@ async def orphans(session: AsyncSession, *, limit: int, found_older_than_s: floa
         .join(Job, Job.id == Item.job_id)
         .join(MediaMetadata, MediaMetadata.item_id == Item.id)
         .where(
-            Job.status == JobStatus.RUNNING,
+            job_is_open_to(worker_id),
             or_(Item.status == ItemStatus.DOWNLOAD_QUEUED, old_found),
             MediaMetadata.file_url.is_not(None),
             ~busy,

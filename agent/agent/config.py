@@ -23,6 +23,7 @@ class AgentSettings(BaseSettings):
     download_queue_limit: int = Field(default=200, gt=0, le=100_000)
     download_rps_share: float = Field(default=0.3, gt=0, le=1)
     min_free_space_mb: int = Field(default=1024, ge=0)
+    storage_limit_mb: int = Field(default=0, ge=0)
     pickup_interval_s: float = Field(default=15.0, gt=0)
     download_max_height: int = Field(default=1080, ge=144, le=4320)
     log_level: str = "INFO"

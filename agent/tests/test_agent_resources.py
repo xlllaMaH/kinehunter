@@ -202,3 +202,77 @@ async def test_the_async_check_gives_the_same_answer(
 ) -> None:
     monkeypatch.setattr(psutil, "disk_usage", fake_usage(5))
     assert await DiskGuard(tmp_path, 100).is_low_async() is True
+
+
+def _write(path: Path, size: int) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(b"x" * size)
+
+
+def test_directory_size_counts_nested_files_and_ignores_missing(tmp_path: Path) -> None:
+    _write(tmp_path / "a.bin", 100)
+    _write(tmp_path / "sub" / "deep" / "b.bin", 250)
+    assert resources.directory_size(tmp_path) == 350
+    assert resources.directory_size(tmp_path / "not" / "here") == 0
+
+
+def test_without_a_limit_the_disk_is_the_real_disk(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(psutil, "disk_usage", fake_usage(4_000))
+    usage = resources.disk_usage(tmp_path, 0)
+    assert usage == resources.DiskUsage(total=10_000, used=6_000, free=4_000)
+
+
+def test_a_limit_bigger_than_the_disk_changes_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(psutil, "disk_usage", fake_usage(4_000))
+    assert resources.disk_usage(tmp_path, 50_000) == resources.DiskUsage(10_000, 6_000, 4_000)
+
+
+def test_a_limit_counts_only_the_agents_own_files(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(psutil, "disk_usage", fake_usage(9_000))
+    _write(tmp_path / "v1.mp4", 1_500)
+    _write(tmp_path / "v2.mp4", 500)
+    usage = resources.disk_usage(tmp_path, 5_000)
+    assert usage == resources.DiskUsage(total=5_000, used=2_000, free=3_000)
+
+
+def test_the_real_free_space_still_caps_the_limit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(psutil, "disk_usage", fake_usage(700))
+    _write(tmp_path / "v.mp4", 1_000)
+    assert resources.disk_usage(tmp_path, 5_000) == resources.DiskUsage(5_000, 1_000, 700)
+
+
+def test_files_over_the_limit_leave_no_free_space(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(psutil, "disk_usage", fake_usage(9_000))
+    _write(tmp_path / "v.mp4", 6_000)
+    usage = resources.disk_usage(tmp_path, 5_000)
+    assert usage == resources.DiskUsage(5_000, 5_000, 0)
+
+
+def test_the_guard_stops_blocks_when_the_limit_is_nearly_used(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(psutil, "disk_usage", fake_usage(9_000))
+    guard = DiskGuard(tmp_path, 1_000, storage_limit_bytes=5_000)
+    assert guard.is_low() is False
+    _write(tmp_path / "v.mp4", 4_500)
+    assert guard.free_bytes() == 500
+    assert guard.is_low() is True
+
+
+def test_the_snapshot_reports_the_limited_disk(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(psutil, "disk_usage", fake_usage(9_000))
+    _write(tmp_path / "v.mp4", 2_000)
+    snap = ResourceCollector(tmp_path, storage_limit_bytes=5_000).snapshot()
+    assert (snap.disk_total, snap.disk_used, snap.disk_free) == (5_000, 2_000, 3_000)

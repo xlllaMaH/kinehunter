@@ -12,7 +12,7 @@ from shared.statuses import ItemStatus, JobStatus
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from coordinator.api.deps import RequireOperator, RequireViewer, SessionDep
+from coordinator.api.deps import RequireAdmin, RequireOperator, RequireViewer, SessionDep
 from coordinator.api.errors import ApiError
 from coordinator.api.schemas import (
     EventOut,
@@ -160,6 +160,18 @@ async def patch_job(job_id: int, body: JobPatchRequest, session: SessionDep) -> 
     except jobs_service.JobConflictError as exc:
         raise ApiError(409, "job_state_conflict", str(exc)) from exc
     return await job_detail(session, job)
+
+
+@router.delete("/{job_id}", dependencies=[RequireAdmin], status_code=status.HTTP_204_NO_CONTENT)
+async def delete_job(job_id: int, session: SessionDep) -> None:
+    """Удаляет неактивное задание со всеми его записями (только admin). Идущее, на паузе и
+    останавливающееся нельзя: сначала остановите. Файлы на томах агентов остаются."""
+    try:
+        await jobs_service.delete_job(session, job_id)
+    except jobs_service.JobNotFoundError as exc:
+        raise ApiError(404, "job_not_found", str(exc)) from exc
+    except jobs_service.JobConflictError as exc:
+        raise ApiError(409, "job_not_deletable", str(exc)) from exc
 
 
 def _conflict(exc: Exception) -> ApiError:

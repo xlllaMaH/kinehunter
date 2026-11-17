@@ -17,8 +17,11 @@ def rate(delta: float, seconds: float) -> float:
     return max(0.0, delta) / seconds
 
 
+MIN_SPEED_FOR_ETA = 0.001
+
+
 def eta_seconds(remaining: int | None, speed: float) -> int | None:
-    """Сколько секунд осталось. None: диапазон бесконечный или скорость нулевая."""
-    if remaining is None or speed <= 0:
+    """Сколько секунд осталось. None: диапазон бесконечный или задание практически стоит."""
+    if remaining is None or speed < MIN_SPEED_FOR_ETA:
         return None
     return int(remaining / speed)

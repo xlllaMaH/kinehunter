@@ -1,7 +1,7 @@
 SHELL := bash
 .DEFAULT_GOAL := help
 
-.PHONY: help install up down logs lint fmt test migrate seed e2e e2e2 stop-worker-02 start-worker-02 certs certs-renew
+.PHONY: help install up up-real down logs lint lint-py lint-front fmt test test-py test-front front-install front-build front-dev api-gen migrate seed e2e e2e2 stop-worker-02 start-worker-02 certs certs-renew
 
 help: ## Показать список команд
 	@grep -E '^[a-z0-9-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  make %-16s %s\n", $$1, $$2}'
@@ -25,23 +25,54 @@ up: .env deploy/certs/server.crt ## Поднять стенд и примени�
 	docker compose up -d --wait
 	docker compose wait migrate
 
+up-real: .env deploy/certs/server.crt ## Поднять стенд против настоящего kinescope.io (агенты с лимитом места 50 ГБ, см. docker-compose.real.yml)
+	docker compose -f docker-compose.yml -f docker-compose.real.yml up -d --wait
+	docker compose wait migrate
+
 down: ## Остановить стенд (данные БД сохраняются)
 	docker compose down
 
 logs: ## Логи сервисов (Ctrl+C — выйти)
 	docker compose logs -f --tail=100
 
-lint: ## ruff + mypy
+lint: lint-py lint-front ## ruff + mypy + eslint + tsc (Python и фронт)
+
+lint-py: ## ruff + mypy
 	uv run ruff check .
 	uv run ruff format --check .
 	uv run mypy shared
+
+frontend/node_modules: frontend/package-lock.json
+	cd frontend && npm ci --ignore-scripts
+	@touch frontend/node_modules
+
+front-install: frontend/node_modules ## Поставить зависимости фронта (npm ci --ignore-scripts)
+
+lint-front: frontend/node_modules ## eslint + tsc --noEmit во фронте
+	cd frontend && npm run lint
+	cd frontend && npm run typecheck
 
 fmt: ## Автоформатирование и автоисправления ruff
 	uv run ruff check --fix .
 	uv run ruff format .
 
-test: ## Запустить тесты
+test: test-py test-front ## Запустить тесты (Python и фронт)
+
+test-py: ## pytest
 	uv run pytest
+
+test-front: frontend/node_modules ## vitest во фронте
+	cd frontend && npm test
+
+front-build: frontend/node_modules ## Собрать фронт (tsc + vite build) в frontend/dist
+	cd frontend && npm run build
+
+api-gen: frontend/node_modules ## Выгрузить OpenAPI координатора и пересоздать типы фронта (после правок API)
+	cd coordinator && uv run python ../scripts/dump_openapi.py
+	cd frontend && npm run api:gen
+
+front-dev: frontend/node_modules ## Dev-сервер фронта на http://localhost:5173 (API через прокси на https://localhost:8443)
+	cd frontend && npm run dev
 
 migrate: .env ## Применить миграции Alembic (alembic upgrade head)
 	set -a && . ./.env && set +a && cd coordinator && uv run alembic upgrade head

@@ -21,7 +21,16 @@ def test_ema_starts_from_the_first_sample_and_smooths_jumps() -> None:
 
 @pytest.mark.parametrize(
     ("remaining", "speed", "expected"),
-    [(100, 10, 10), (0, 10, 0), (None, 10, None), (100, 0, None), (5, 2, 2)],
+    [
+        (100, 10, 10),
+        (0, 10, 0),
+        (None, 10, None),
+        (100, 0, None),
+        (5, 2, 2),
+        (3000, 1e-45, None),
+        (3000, 0.0009, None),
+        (1000, 0.001, 1_000_000),
+    ],
 )
 def test_eta(remaining: int | None, speed: float, expected: int | None) -> None:
     assert eta_seconds(remaining, speed) == expected

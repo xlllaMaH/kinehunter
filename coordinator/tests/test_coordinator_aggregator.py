@@ -89,6 +89,79 @@ async def test_only_active_jobs_are_listed_and_workers_are_included(api: Api) ->
     assert snapshot["totals"]["jobs_running"] >= 1  # type: ignore[index]
 
 
+async def test_a_worker_entry_says_where_the_worker_works(api: Api) -> None:
+    job_id = await create(api, name="ag-w")
+    async with api.app.state.session_factory() as session, session.begin():
+        busy = (
+            await session.execute(
+                text("INSERT INTO workers (name, threads) VALUES ('ag-busy', 4) RETURNING id")
+            )
+        ).scalar_one()
+        idle = (
+            await session.execute(
+                text("INSERT INTO workers (name, threads) VALUES ('ag-idle', 4) RETURNING id")
+            )
+        ).scalar_one()
+        await session.execute(
+            text(
+                "UPDATE range_chunks SET status = 'leased', leased_by = :w, next_id = 150, "
+                "lease_expires_at = now() + interval '1 minute' "
+                "WHERE job_id = :j AND start = 100"
+            ),
+            {"w": busy, "j": job_id},
+        )
+        await session.execute(
+            text("INSERT INTO items (job_id, external_id, status) VALUES (:j, 7, 'downloading')"),
+            {"j": job_id},
+        )
+        await session.execute(
+            text(
+                "INSERT INTO downloads (item_id, worker_id, status, bytes_done) "
+                "SELECT id, :w, 'downloading', 700 FROM items WHERE job_id = :j"
+            ),
+            {"w": busy, "j": job_id},
+        )
+    snapshot = await collect(api, 4000.0)
+    workers = {w["id"]: w for w in snapshot["workers"]}  # type: ignore[attr-defined]
+    assert workers[idle]["work"] == []
+    assert workers[busy]["work"] == [
+        {
+            "job_id": job_id,
+            "job_name": "ag-w",
+            "chunks": [{"start": 100, "end": 199, "ids_done": 50, "ids_total": 100}],
+            "downloads": 1,
+            "bytes_done": 700,
+        }
+    ]
+
+
+async def test_work_of_a_stopped_job_is_not_shown(api: Api) -> None:
+    job_id = await create(api, name="ag-ws")
+    async with api.app.state.session_factory() as session, session.begin():
+        worker = (
+            await session.execute(
+                text("INSERT INTO workers (name, threads) VALUES ('ag-gone', 4) RETURNING id")
+            )
+        ).scalar_one()
+        await session.execute(
+            text(
+                "UPDATE range_chunks SET status = 'leased', leased_by = :w, "
+                "lease_expires_at = now() + interval '1 minute' "
+                "WHERE job_id = :j AND start = 0"
+            ),
+            {"w": worker, "j": job_id},
+        )
+    shown = next(w for w in (await collect(api, 4500.0))["workers"] if w["id"] == worker)  # type: ignore[attr-defined]
+    assert shown["work"]
+    async with api.app.state.session_factory() as session, session.begin():
+        await session.execute(
+            text("UPDATE jobs SET status = 'stopped' WHERE id = :j"), {"j": job_id}
+        )
+    snapshot = await collect(api, 5000.0)
+    mine = next(w for w in snapshot["workers"] if w["id"] == worker)  # type: ignore[attr-defined]
+    assert mine["work"] == []
+
+
 async def test_aggregate_once_publishes_to_redis_and_the_channel(api: Api) -> None:
     await create(api, name="ag-p")
     redis = api.app.state.redis

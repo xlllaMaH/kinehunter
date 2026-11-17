@@ -12,10 +12,10 @@ from typing import Any
 
 from shared.protocol import MAX_THREADS
 from shared.statuses import ChunkStatus, ItemStatus, JobStatus
-from sqlalchemy import func, select, text, tuple_, update
+from sqlalchemy import delete, func, select, text, tuple_, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from coordinator.db.models import Item, Job, JobWorker, RangeChunk, Worker
+from coordinator.db.models import Event, Item, Job, JobWorker, RangeChunk, Worker
 from coordinator.db.repo import chunks, events
 from coordinator.db.repo.jobs import progress_for
 from coordinator.domain.chunking import (
@@ -97,6 +97,27 @@ class JobValidationError(ValueError):
 
 class JobConflictError(RuntimeError):
     """Действие не подходит заданию в его нынешнем статусе (409)."""
+
+
+_DELETABLE = frozenset(
+    {JobStatus.CREATED, JobStatus.STOPPED, JobStatus.COMPLETED, JobStatus.FAILED}
+)
+
+
+async def delete_job(session: AsyncSession, job_id: int) -> None:
+    """Удаляет неактивное задание вместе с блоками, результатами, загрузками и событиями.
+
+    Идущее, поставленное на паузу и останавливающееся задание удалить нельзя (`JobConflictError`):
+    сначала его нужно остановить. Файлы на томах агентов не трогаются, координатор до них не
+    достаёт. Запись о самом удалении остаётся в журнале аудита (его пишет middleware).
+    """
+    job = await get_for_update(session, job_id)
+    if job.status not in _DELETABLE:
+        raise JobConflictError(f"job {job_id} is {job.status.value}: stop it before deleting")
+    await session.execute(delete(Event).where(Event.job_id == job_id))
+    await session.execute(delete(Job).where(Job.id == job_id))
+    await session.flush()
+    session.expire_all()
 
 
 @dataclass(frozen=True)
