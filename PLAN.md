@@ -556,7 +556,7 @@ SIGTERM: перестать брать новое, отправить после
 
 Итог: всё из этапа 6 мышкой, live-обновление ≤ 5 с. Фронт — тонкая обёртка без бизнес-логики.
 
-- [ ] **7.01** Vite + React + TS, TanStack Query, React Router, готовая UI-библиотека (Mantine или shadcn/ui)
+- [x] **7.01** Vite + React + TS, TanStack Query, React Router, готовая UI-библиотека (Mantine или shadcn/ui)
 - [ ] **7.02** Генерация API-клиента из `/openapi.json`
 - [ ] **7.03** Логин и скрытие кнопок по роли
 - [ ] **7.04** Хук `useStream()` на SSE

@@ -8,5 +8,13 @@ lint-and-test:
     - pip install uv
     - export UV_FROZEN=1
     - uv sync
-    - make lint
-    - make test
+    - make lint-py
+    - make test-py
+
+frontend:
+  stage: test
+  image: node:24
+  script:
+    - make lint-front
+    - make test-front
+    - make front-build
