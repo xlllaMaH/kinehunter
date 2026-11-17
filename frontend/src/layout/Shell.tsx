@@ -20,6 +20,7 @@ import { EventsPage } from "../pages/EventsPage";
 import { JobDetailPage } from "../pages/JobDetailPage";
 import { JobsPage } from "../pages/JobsPage";
 import { ResultsPage } from "../pages/ResultsPage";
+import { ServersPage } from "../pages/ServersPage";
 import { WorkersPage } from "../pages/WorkersPage";
 import { LiveBadge } from "../stream/LiveBadge";
 import { Sidebar } from "./Sidebar";
@@ -97,6 +98,7 @@ export function Shell() {
         <Routes>
           <Route path="/" element={<DashboardPage />} />
           <Route path="/workers" element={<WorkersPage />} />
+          <Route path="/servers" element={<ServersPage />} />
           <Route path="/results" element={<ResultsPage />} />
           <Route path="/events" element={<EventsPage />} />
           <Route path="/audit" element={<AuditPage />} />
