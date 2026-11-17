@@ -32,6 +32,8 @@ class Settings(BaseSettings):
     lease_idle_wait_s: float = Field(default=5.0, gt=0)
     # Общий RPS на цель делится поровну между агентами онлайн; потолок HARD_MAX_RPS зашит в shared
     total_rps: float = Field(default=30.0, gt=0, le=HARD_MAX_RPS)
+    # После ротации токена прежний действует ещё столько секунд (агент берёт новый из heartbeat)
+    token_rotation_grace_s: float = Field(default=12.0, gt=0)
     # Снимок агента в Redis живёт три heartbeat: пропал агент, пропал и снимок
     worker_state_ttl_s: int = Field(default=15, gt=0)
     # Reaper (фоновая уборка за пропавшими агентами): как часто работает, через сколько пропущенных

@@ -5,8 +5,12 @@ from sqlalchemy import select
 
 from coordinator.api.deps import SessionDep
 from coordinator.api.errors import ApiError
-from coordinator.api.schemas import WorkerOut, WorkerPatchRequest
+from coordinator.api.schemas import RotateTokenOut, WorkerOut, WorkerPatchRequest
+from coordinator.config import Settings
 from coordinator.db.models import Worker
+from coordinator.db.repo import events, workers
+from coordinator.domain.enums import OperationResult
+from coordinator.security import issue_token
 from coordinator.services import live
 from coordinator.services import workers as workers_service
 
@@ -52,3 +56,31 @@ async def patch_worker(
     except workers_service.WorkerValidationError as exc:
         raise ApiError(422, "invalid_worker", str(exc)) from exc
     return await _out(request, worker)
+
+
+@router.post("/{worker_id}/rotate-token", response_model=RotateTokenOut)
+async def rotate_token(worker_id: int, request: Request, session: SessionDep) -> RotateTokenOut:
+    """Ротация токена агента: новый токен доходит до агента в ответе на heartbeat.
+
+    Прежний токен действует ещё `token_rotation_grace_s` секунд. Сам токен в ответе не
+    показывается никому: он лежит в Redis, пока агент его не заберёт. Если агент не успел
+    (Redis потерял токен), он перерегистрируется по ключу регистрации.
+    """
+    settings: Settings = request.app.state.settings
+    if await session.get(Worker, worker_id) is None:
+        raise ApiError(404, "worker_not_found", f"worker {worker_id} not found")
+    token, token_hash = issue_token(worker_id)
+    try:
+        await live.stash_new_token(request.app.state.redis, worker_id, token)
+    except Exception as exc:
+        raise ApiError(503, "redis_unavailable", "cannot hand over a new token now") from exc
+    await workers.rotate_token_hash(
+        session, worker_id, token_hash, grace_s=settings.token_rotation_grace_s
+    )
+    await events.record(
+        session,
+        operation="worker.token_rotated",
+        result=OperationResult.SUCCESS,
+        worker_id=worker_id,
+    )
+    return RotateTokenOut(grace_s=settings.token_rotation_grace_s)

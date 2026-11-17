@@ -152,3 +152,8 @@ class WorkerPatchRequest(ApiModel):
 class JobWorkerRequest(ApiModel):
     # потоки агента в этом задании; без значения действуют общие
     threads: int | None = Field(default=None, gt=0, le=MAX_THREADS)
+
+
+class RotateTokenOut(ApiModel):
+    rotated: bool = True
+    grace_s: float  # сколько ещё действует прежний токен

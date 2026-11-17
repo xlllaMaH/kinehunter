@@ -1,5 +1,6 @@
 """Общие зависимости эндпоинтов: сессия и проверка токена агента."""
 
+from datetime import UTC, datetime
 from typing import Annotated
 
 from fastapi import Depends, Header
@@ -32,6 +33,17 @@ def _bearer_token(authorization: str | None) -> str:
     return token.strip()
 
 
+def _old_token_matches(worker: Worker, token: str) -> bool:
+    """Прежний токен после ротации, пока не истёк его короткий срок."""
+    expires = worker.prev_token_expires_at
+    return (
+        worker.prev_token_hash is not None
+        and expires is not None
+        and expires > datetime.now(UTC)
+        and token_matches(token, worker.prev_token_hash)
+    )
+
+
 async def authenticate_worker(
     session: AsyncSession, worker_id: int, authorization: str | None
 ) -> Worker:
@@ -47,7 +59,9 @@ async def authenticate_worker(
         raise _unauthorized("invalid_token", "invalid token")
     worker = await workers.get_by_id(session, token_worker_id)
     stored_hash = _DUMMY_HASH if worker is None else worker.token_hash
-    if worker is None or not token_matches(token, stored_hash):
+    if worker is None or not (
+        token_matches(token, stored_hash) or _old_token_matches(worker, token)
+    ):
         raise _unauthorized("invalid_token", "invalid token")
     if worker.id != worker_id:
         raise ApiError(403, "wrong_worker", "the token belongs to another worker")

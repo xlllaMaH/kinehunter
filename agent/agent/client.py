@@ -201,7 +201,10 @@ class CoordinatorClient:
         request = HeartbeatRequest(
             idempotency_key=self.new_key(), resources=resources, downloads=downloads or []
         )
-        return await self._agent_post("heartbeat", request, HeartbeatResponse)
+        response = await self._agent_post("heartbeat", request, HeartbeatResponse)
+        if response.new_token:  # ротация: дальше подписываемся новым токеном
+            self._token = response.new_token
+        return response
 
     async def lease(self) -> LeaseResponse:
         return await self._agent_post(

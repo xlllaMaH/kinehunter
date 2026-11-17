@@ -138,6 +138,9 @@ class HeartbeatResponse(ProtocolModel):
     rps_quota: Annotated[float, Field(gt=0)]
     threads: Annotated[int, Field(gt=0, le=MAX_THREADS)]
     commands: list[Command] = Field(default_factory=list)
+    # Ротация токена (6.14): новый токен, на который агент переходит; приходит, пока агент
+    # подписывается прежним. Токен нельзя писать в лог.
+    new_token: str | None = Field(default=None, min_length=1, max_length=512, repr=False)
 
 
 # --- lease ----------------------------------------------------------------------------------
