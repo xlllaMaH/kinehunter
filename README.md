@@ -98,6 +98,8 @@ curl localhost:8001/_admin/expected/16      # эталон мока для id 16
 | `make help` | список команд |
 | `make install` | поставить зависимости |
 | `make up` / `make down` | поднять стенд (с миграциями) / остановить, данные БД сохраняются |
+| `make up-obs` / `make up-real-obs` | то же с метриками, логами и дашбордами (профиль `observability`), на моке / на настоящем сайте |
+| `make check-alerts` | проверить правила тревог Prometheus и их тесты (promtool) |
 | `make logs` | логи сервисов |
 | `make migrate` | применить миграции Alembic |
 | `make seed` | роли, пользователь admin, агенты из `stand.yaml` (идемпотентно) |
@@ -135,6 +137,22 @@ curl -X DELETE localhost:8474/proxies/worker-01/toxics/slow
 Сбои самого мока включаются сценарием: `curl -X PUT localhost:8001/_admin/scenario -H 'Content-Type:
 application/json' -d '{"scenario":"flaky_5xx"}'` (`normal`, `rate_limit_storm`, `flaky_5xx`, `slow_network`).
 Запросы по агентам видно в `localhost:8001/_admin/stats` (поле `workers`).
+
+## Метрики, логи и дашборды
+
+Профиль compose `observability` (`make up-obs`; обычный `make up` и тесты его не поднимают):
+Prometheus, Loki, Grafana Alloy, Grafana и node_exporter у каждого агента. Образы закреплены по digest,
+телеметрия наружу выключена, данные хранятся 7 суток (Prometheus ещё и не больше 5 ГБ).
+
+| Сервис | Порт на хосте | Что это |
+| --- | --- | --- |
+| `grafana` | 127.0.0.1:3000 (`GRAFANA_PORT`) | дашборды «Задание», «Агенты», «Логи» (папка «Стенд»); вход `admin` и пароль `GRAFANA_ADMIN_PASSWORD` из `.env` |
+| `prometheus` | 127.0.0.1:9090 (`PROMETHEUS_PORT`) | метрики и тревоги (`/alerts`); правила в `deploy/prometheus/rules` |
+| `loki`, `alloy`, `node-exporter-01..03` | нет | логи (Alloy читает контейнеры стенда через сокет Docker только для чтения), метрики хоста |
+
+`/metrics` координатора и агентов доступны только внутри сети compose; через прокси на 8443 `/metrics`
+отдаёт 404. Строка `GRAFANA_ADMIN_PASSWORD=...` (не короче 8 символов) нужна в `.env` один раз, пример в
+`.env.example`. Что в логах нет секретов, проверяет `uv run python scripts/check_log_secrets.py`.
 
 ## Структура репозитория
 
