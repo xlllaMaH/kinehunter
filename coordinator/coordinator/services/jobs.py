@@ -11,12 +11,13 @@ from datetime import UTC, datetime
 from typing import Any
 
 from shared.protocol import MAX_THREADS
-from shared.statuses import ChunkStatus, JobStatus
-from sqlalchemy import select
+from shared.statuses import ChunkStatus, ItemStatus, JobStatus
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from coordinator.db.models import Job, JobWorker, RangeChunk, Worker
+from coordinator.db.models import Item, Job, JobWorker, RangeChunk, Worker
 from coordinator.db.repo import chunks, events
+from coordinator.db.repo.jobs import progress_for
 from coordinator.domain.chunking import (
     MAX_CHUNKS_AT_ONCE,
     ChunkingError,
@@ -219,7 +220,9 @@ async def pause_job(session: AsyncSession, job_id: int, *, user_id: int | None =
     return await settle_job(session, job_id)
 
 
-async def stop_job(session: AsyncSession, job_id: int, *, user_id: int | None = None) -> Job:
+async def stop_job(
+    session: AsyncSession, job_id: int, *, user_id: int | None = None, reason: str | None = None
+) -> Job:
     """Жёсткая остановка: агентам уходит cancel в ответе на heartbeat, они бросают блоки.
 
     running / pausing / paused -> stopping, а когда блоков в аренде не осталось, stopping ->
@@ -231,8 +234,8 @@ async def stop_job(session: AsyncSession, job_id: int, *, user_id: int | None = 
     if job.status in (JobStatus.STOPPING, JobStatus.STOPPED):
         return job
     if job.status in (JobStatus.CREATED, JobStatus.VALIDATING):
-        return await transition(session, job_id, JobStatus.STOPPED, user_id=user_id)
-    await transition(session, job_id, JobStatus.STOPPING, user_id=user_id)
+        return await transition(session, job_id, JobStatus.STOPPED, user_id=user_id, reason=reason)
+    await transition(session, job_id, JobStatus.STOPPING, user_id=user_id, reason=reason)
     return await settle_job(session, job_id)
 
 
@@ -273,6 +276,130 @@ async def settle_jobs(session: AsyncSession) -> list[int]:
         if job.status is not before:
             settled.append(job_id)
     return settled
+
+
+# Элементы, по которым работа ещё идёт: пока они есть, задание не закончено
+_UNFINISHED_ITEMS = (
+    ItemStatus.PENDING,
+    ItemStatus.CHECKING,
+    ItemStatus.RETRY_WAIT,
+    ItemStatus.RATE_LIMITED,
+    ItemStatus.FOUND,
+    ItemStatus.DOWNLOAD_QUEUED,
+    ItemStatus.DOWNLOADING,
+)
+
+
+async def _finished_outcome(session: AsyncSession, job: Job) -> JobStatus | None:
+    """Конечное задание закончено, когда весь диапазон нарезан, все блоки закрыты и по всем
+    элементам работа завершена. Есть блоки failed значит `failed`, иначе `completed`."""
+    if job.range_end is None:
+        return None
+    open_chunks = await session.scalar(
+        select(func.count()).where(
+            RangeChunk.job_id == job.id,
+            RangeChunk.status.in_((ChunkStatus.PENDING, ChunkStatus.LEASED)),
+        )
+    )
+    if open_chunks:
+        return None
+    last_end = await session.scalar(
+        select(func.max(RangeChunk.end)).where(RangeChunk.job_id == job.id)
+    )
+    if last_end is None or last_end < job.range_end:
+        return None  # остаток диапазона ещё не нарезан (producer)
+    unfinished = await session.scalar(
+        select(Item.id).where(Item.job_id == job.id, Item.status.in_(_UNFINISHED_ITEMS)).limit(1)
+    )
+    if unfinished is not None:
+        return None
+    failed = await session.scalar(
+        select(RangeChunk.id)
+        .where(RangeChunk.job_id == job.id, RangeChunk.status == ChunkStatus.FAILED)
+        .limit(1)
+    )
+    return JobStatus.FAILED if failed is not None else JobStatus.COMPLETED
+
+
+async def _missing_in_a_row(session: AsyncSession, job: Job, wanted: int) -> bool:
+    """Последние `wanted` обработанных id подряд оказались not_found.
+
+    «Обработанные» это id ниже границы: наименьшего `next_id` среди незакрытых блоков. Агенты
+    идут по блокам параллельно, поэтому за границей id могут быть пропущены.
+    """
+    frontier = await session.scalar(
+        select(func.min(RangeChunk.next_id)).where(
+            RangeChunk.job_id == job.id, RangeChunk.status != ChunkStatus.DONE
+        )
+    )
+    if frontier is None:  # все блоки закрыты
+        last_end = await session.scalar(
+            select(func.max(RangeChunk.end)).where(RangeChunk.job_id == job.id)
+        )
+        frontier = job.range_start if last_end is None else last_end + 1
+    rows = (
+        await session.execute(
+            select(Item.external_id, Item.status)
+            .where(Item.job_id == job.id, Item.external_id < frontier)
+            .order_by(Item.external_id.desc())
+            .limit(wanted)
+        )
+    ).all()
+    return (
+        len(rows) == wanted
+        and all(status is ItemStatus.NOT_FOUND for _, status in rows)
+        and rows[0].external_id - rows[-1].external_id == wanted - 1
+    )
+
+
+async def _stop_reason(session: AsyncSession, job: Job) -> str | None:
+    """Какое стоп-условие задания сработало (None: ни одно). По умолчанию все выключены."""
+    limits = JobLimits.from_json(job.limits)
+    if (
+        limits.max_runtime_s is not None
+        and job.started_at is not None
+        and (datetime.now(UTC) - job.started_at).total_seconds() >= limits.max_runtime_s
+    ):
+        return f"time limit {limits.max_runtime_s} s reached"
+    if limits.max_ids is not None:
+        done = (await progress_for(session, [job.id]))[job.id].ids_processed
+        if done >= limits.max_ids:
+            return f"id limit {limits.max_ids} reached"
+    if limits.max_missing_in_a_row is not None and await _missing_in_a_row(
+        session, job, limits.max_missing_in_a_row
+    ):
+        return f"{limits.max_missing_in_a_row} missing ids in a row"
+    return None
+
+
+async def evaluate_running_jobs(session: AsyncSession) -> list[tuple[int, JobStatus]]:
+    """Автозавершение и стоп-условия выполняющихся заданий (фоновый проход).
+
+    Закончившееся конечное задание становится `completed` (или `failed`, если есть упавшие
+    блоки). Сработавшее стоп-условие останавливает задание обычным `stop`: его можно возобновить,
+    сняв или подняв лимит. Возвращает (id, новый статус) тех, кто сменил статус.
+    """
+    ids = list(
+        await session.scalars(
+            select(Job.id).where(Job.status == JobStatus.RUNNING).order_by(Job.id)
+        )
+    )
+    changed: list[tuple[int, JobStatus]] = []
+    for job_id in ids:
+        job = await get_for_update(session, job_id)
+        if job.status is not JobStatus.RUNNING:
+            continue
+        outcome = await _finished_outcome(session, job)
+        if outcome is not None:
+            reason = "all chunks done" if outcome is JobStatus.COMPLETED else "some chunks failed"
+            await transition(session, job_id, outcome, reason=reason)
+            changed.append((job_id, outcome))
+            continue
+        why = await _stop_reason(session, job)
+        if why is not None:
+            stopped = await stop_job(session, job_id, reason=why)
+            changed.append((job_id, stopped.status))
+    return changed
 
 
 # У этих заданий лимиты уже не имеют смысла
@@ -347,6 +474,7 @@ async def worker_settings(session: AsyncSession, worker: Worker) -> tuple[int, f
 
 
 __all__ = [
+    "evaluate_running_jobs",
     "stop_job",
     "pause_job",
     "settle_job",
