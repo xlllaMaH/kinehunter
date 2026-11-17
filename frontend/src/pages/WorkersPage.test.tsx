@@ -24,12 +24,25 @@ function liveWorker(over: Record<string, unknown> = {}) {
       load_avg: [0.5, 0.4, 0.3],
       memory_used: 2 * GB,
       memory_total: 8 * GB,
+      swap_used: 0,
+      swap_total: 1 * GB,
       disk_used: 10 * GB,
       disk_total: 60 * GB,
       disk_free: 50 * GB,
+      net_bytes_sent: 3 * GB,
+      net_bytes_recv: 5 * GB,
     },
     downloads: 2,
     leased_chunks: 3,
+    work: [
+      {
+        job_id: 7,
+        job_name: "Прогон",
+        chunks: [{ start: 100, end: 199, ids_done: 40, ids_total: 100 }],
+        downloads: 2,
+        bytes_done: 5 * 1024 ** 2,
+      },
+    ],
     ...over,
   };
 }
@@ -54,6 +67,12 @@ async function showWorkers(workers: unknown[]) {
   act(() => FakeEventSource.last.emit("snapshot", sampleSnapshot({ workers })));
 }
 
+/** Открывает панель «Подробнее» первого агента и возвращает её содержимое. */
+async function openDetails(ui: ReturnType<typeof userEvent.setup>, name = "worker-01") {
+  await ui.click(await screen.findByRole("button", { name: `Подробнее: ${name}` }));
+  return within(await screen.findByRole("dialog"));
+}
+
 const calls = (m: ReturnType<typeof mockFetch>) => m.mock.calls.map((c) => c[0] as Request);
 
 beforeEach(() => FakeEventSource.install());
@@ -63,62 +82,91 @@ afterEach(() => {
 });
 
 describe("агенты", () => {
-  it("карточка: статус, heartbeat, блоки, загрузки, ресурсы и версия", async () => {
-    setup(["viewer"]);
+  it("в карточке только имя, heartbeat, CPU, память и диск", async () => {
+    setup(["admin"]);
     await showWorkers([liveWorker(), liveWorker({ id: 2, name: "worker-02", threads: 32 })]);
     const card = (await screen.findByRole("heading", { name: "worker-01" })).closest("[data-worker]") as HTMLElement;
-    expect(within(card).getByText("онлайн")).toBeInTheDocument();
     expect(within(card).getByTestId("heartbeat")).toHaveTextContent(/Heartbeat: \d+ с назад/);
     expect(within(card).getByText("37,5%")).toBeInTheDocument();
     expect(within(card).getByText("2 ГБ из 8 ГБ")).toBeInTheDocument();
     expect(within(card).getByText(/занято 10 ГБ из 60 ГБ/)).toBeInTheDocument();
-    expect(await within(card).findByText("v0.6.0")).toBeInTheDocument();
     expect(document.querySelectorAll("[data-worker]")).toHaveLength(2);
+    // всё остальное спрятано за «Подробнее»
+    for (const hidden of [/Потоков/, /Загрузок/, /Блоков в работе/, /v0\.6\.0/, /Нагрузка/]) {
+      expect(within(card).queryByText(hidden)).not.toBeInTheDocument();
+    }
+    expect(within(card).queryByRole("button", { name: "Отключить" })).not.toBeInTheDocument();
+    expect(within(card).getByRole("button", { name: "Подробнее: worker-01" })).toBeInTheDocument();
   });
 
-  it("наблюдатель не видит кнопок управления", async () => {
+  it("«Подробнее» открывает состояние, текущую работу и ресурсы", async () => {
     setup(["viewer"]);
     await showWorkers([liveWorker()]);
-    await screen.findByRole("heading", { name: "worker-01" });
-    expect(screen.queryByRole("button", { name: "Отключить" })).not.toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Применить" })).not.toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Сменить токен" })).not.toBeInTheDocument();
+    const details = await openDetails(userEvent.setup());
+    expect(details.getByText("онлайн")).toBeInTheDocument();
+    expect(await details.findByText("версия 0.6.0")).toBeInTheDocument();
+    expect(details.getByText("Потоков").nextSibling).toHaveTextContent("16");
+    expect(details.getByText("Блоков в работе").nextSibling).toHaveTextContent("3");
+    expect(details.getByRole("link", { name: "Прогон" })).toHaveAttribute("href", "/jobs/7");
+    expect(details.getByText(/Блок id 100 – 199: 40 из 100/)).toBeInTheDocument();
+    expect(details.getByText(/Скачивает видео: 2/)).toBeInTheDocument();
+    expect(details.getByText("0,5 / 0,4 / 0,3")).toBeInTheDocument();
+    expect(details.getByText("3 ГБ / 5 ГБ")).toBeInTheDocument();
+  });
+
+  it("свободному агенту панель так и пишет", async () => {
+    setup(["viewer"]);
+    await showWorkers([liveWorker({ work: [] })]);
+    const details = await openDetails(userEvent.setup());
+    expect(details.getByText("Сейчас свободен.")).toBeInTheDocument();
+  });
+
+  it("наблюдатель не видит кнопок управления даже в панели", async () => {
+    setup(["viewer"]);
+    await showWorkers([liveWorker()]);
+    const details = await openDetails(userEvent.setup());
+    expect(details.queryByRole("button", { name: "Отключить" })).not.toBeInTheDocument();
+    expect(details.queryByRole("button", { name: "Применить" })).not.toBeInTheDocument();
+    expect(details.queryByRole("button", { name: "Сменить токен" })).not.toBeInTheDocument();
   });
 
   it("оператор меняет потоки и отключает агента, но токен менять не может", async () => {
     const fetchMock = setup(["operator"]);
     await showWorkers([liveWorker()]);
     const ui = userEvent.setup();
-    const threads = await screen.findByLabelText("Потоки");
+    const details = await openDetails(ui);
+    const threads = details.getByLabelText("Потоки");
     await ui.clear(threads);
     await ui.type(threads, "24");
-    await ui.click(screen.getByRole("button", { name: "Применить" }));
+    await ui.click(details.getByRole("button", { name: "Применить" }));
     await waitFor(() => expect(calls(fetchMock).some((r) => r.method === "PATCH")).toBe(true));
     const patch = calls(fetchMock).find((r) => r.method === "PATCH")!;
     expect(path(patch)).toBe("/api/workers/1");
     expect(patch.headers.get("X-CSRF-Token")).toBe("csrf-abc");
     expect(await patch.clone().json()).toEqual({ threads: 24 });
 
-    await ui.click(screen.getByRole("button", { name: "Отключить" }));
+    await ui.click(details.getByRole("button", { name: "Отключить" }));
     await waitFor(() => expect(calls(fetchMock).filter((r) => r.method === "PATCH")).toHaveLength(2));
     expect(await calls(fetchMock).filter((r) => r.method === "PATCH")[1]!.clone().json()).toEqual({ enabled: false });
-    expect(screen.queryByRole("button", { name: "Сменить токен" })).not.toBeInTheDocument();
+    expect(details.queryByRole("button", { name: "Сменить токен" })).not.toBeInTheDocument();
   });
 
   it("у отключённого агента кнопка «Включить»", async () => {
     setup(["operator"]);
     await showWorkers([liveWorker({ status: "disabled" })]);
-    expect(await screen.findByRole("button", { name: "Включить" })).toBeInTheDocument();
+    const details = await openDetails(userEvent.setup());
+    expect(details.getByRole("button", { name: "Включить" })).toBeInTheDocument();
   });
 
   it("не даёт отправить плохое число потоков", async () => {
     const fetchMock = setup(["operator"]);
     await showWorkers([liveWorker()]);
     const ui = userEvent.setup();
-    const threads = await screen.findByLabelText("Потоки");
+    const details = await openDetails(ui);
+    const threads = details.getByLabelText("Потоки");
     await ui.clear(threads);
     await ui.type(threads, "0");
-    expect(screen.getByRole("button", { name: "Применить" })).toBeDisabled();
+    expect(details.getByRole("button", { name: "Применить" })).toBeDisabled();
     expect(calls(fetchMock).some((r) => r.method === "PATCH")).toBe(false);
   });
 
@@ -126,14 +174,24 @@ describe("агенты", () => {
     const fetchMock = setup(["admin"]);
     await showWorkers([liveWorker()]);
     const ui = userEvent.setup();
-    await ui.click(await screen.findByRole("button", { name: "Сменить токен" }));
-    const dialog = await screen.findByRole("dialog");
+    const details = await openDetails(ui);
+    await ui.click(details.getByRole("button", { name: "Сменить токен" }));
+    const confirm = within(await screen.findByRole("dialog", { name: "Сменить токен агента?" }));
     expect(calls(fetchMock).some((r) => path(r).endsWith("/rotate-token"))).toBe(false);
-    await ui.click(within(dialog).getByRole("button", { name: "Сменить" }));
+    await ui.click(confirm.getByRole("button", { name: "Сменить" }));
     await waitFor(() => expect(calls(fetchMock).some((r) => path(r) === "/api/workers/1/rotate-token")).toBe(true));
     const req = calls(fetchMock).find((r) => path(r).endsWith("/rotate-token"))!;
     expect(req.method).toBe("POST");
     expect(req.headers.get("X-CSRF-Token")).toBe("csrf-abc");
+  });
+
+  it("цифры в открытой панели обновляются вместе со снимком", async () => {
+    setup(["viewer"]);
+    await showWorkers([liveWorker()]);
+    const details = await openDetails(userEvent.setup());
+    expect(details.getByText("Блоков в работе").nextSibling).toHaveTextContent("3");
+    act(() => FakeEventSource.last.emit("snapshot", sampleSnapshot({ workers: [liveWorker({ leased_chunks: 5 })] })));
+    await waitFor(() => expect(details.getByText("Блоков в работе").nextSibling).toHaveTextContent("5"));
   });
 
   it("без данных от потока ждёт, а не падает", async () => {
