@@ -371,6 +371,55 @@ services:
       # первый запуск применяет сотни миграций базы и на медленном диске занимает минуты
       start_period: 300s
 
+  # ---- Демо-хосты для деплоя агента по SSH (этап 9). Профиль ssh-hosts: `make up-hosts`.
+  # Каждый хост это контейнер с systemd, sshd, Python и ffmpeg (deploy/ssh-host). Вход пользователя
+  # deploy по ключу из Docker secret; ключи хоста создаются при первом запуске контейнера.
+  # systemd в контейнере: свой cgroup namespace хоста, tmpfs для /run и сигнал остановки SIGRTMIN+3.
+  host-01: &ssh-host
+    image: video-discovery-ssh-host
+    build:
+      context: .
+      dockerfile: deploy/ssh-host/Dockerfile
+    profiles: [ssh-hosts]
+    hostname: host-01
+    cgroup: host
+    tmpfs:
+      - /run:exec
+      - /run/lock
+      - /tmp
+    volumes:
+      - /sys/fs/cgroup:/sys/fs/cgroup:rw
+      - host-01-agent:/var/lib/vd-agent
+    secrets:
+      - ssh_authorized_keys
+    mem_limit: 768m
+    expose:
+      - "22"
+    healthcheck:
+      test: ["CMD", "systemctl", "is-active", "--quiet", "ssh"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  host-02:
+    <<: *ssh-host
+    hostname: host-02
+    volumes:
+      - /sys/fs/cgroup:/sys/fs/cgroup:rw
+      - host-02-agent:/var/lib/vd-agent
+
+  host-03:
+    <<: *ssh-host
+    hostname: host-03
+    volumes:
+      - /sys/fs/cgroup:/sys/fs/cgroup:rw
+      - host-03-agent:/var/lib/vd-agent
+
+secrets:
+  # публичный ключ пользователя deploy на демо-хостах (создаётся `make ssh-keys`)
+  ssh_authorized_keys:
+    file: ./deploy/ssh/id_ed25519.pub
+
 volumes:
   postgres-data:
   worker-01-data:
@@ -379,3 +428,6 @@ volumes:
   loki-data:
   alloy-data:
   grafana-data:
+  host-01-agent:
+  host-02-agent:
+  host-03-agent:
