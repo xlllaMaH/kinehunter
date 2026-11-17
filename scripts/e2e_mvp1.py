@@ -19,12 +19,12 @@ from pathlib import Path
 import httpx
 from coordinator.config import get_settings
 from coordinator.db.session import create_engine, create_session_factory
-from shared.statuses import ChunkStatus, ItemStatus, JobStatus
+from shared.statuses import ChunkStatus, ItemStatus
 from sqlalchemy import text
 
 sys.path.insert(0, str(Path(__file__).parent))
 from coordinator.domain.ranges import IdRange, parse_range  # noqa: E402
-from create_job import create_job  # noqa: E402
+from coordinator.services.jobs import create_job  # noqa: E402
 
 logger = logging.getLogger("e2e")
 
@@ -106,14 +106,14 @@ async def main() -> int:
     problems: list[str] = []
     try:
         async with factory() as session, session.begin():
-            job_id, chunks = await create_job(
+            job, chunks = await create_job(
                 session,
                 parse_range(RANGE),
                 chunk_size=100,
                 name="e2e mvp-1",
-                status=JobStatus.RUNNING,
-                first_chunks=1,
+                autostart=True,
             )
+            job_id = job.id
         logger.info("job %d: %d chunks, waiting", job_id, chunks)
         await wait_until_done(factory, job_id)
 

@@ -283,6 +283,10 @@ class Worker(Model):
     last_heartbeat: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     threads: Mapped[int] = mapped_column(Integer)
     token_hash: Mapped[str | None] = mapped_column(String(255))
+    # Ротация (6.14): прежний токен ещё действует до prev_token_expires_at, чтобы агент успел
+    # получить новый в ответе на heartbeat
+    prev_token_hash: Mapped[str | None] = mapped_column(String(255))
+    prev_token_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     # Свободное место на диске агента по его последнему heartbeat; NULL: агент его не сообщал
     disk_free: Mapped[int | None] = mapped_column(BigInteger)
 

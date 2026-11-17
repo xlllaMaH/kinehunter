@@ -110,6 +110,20 @@ async def create_many(session: AsyncSession, job_id: int, specs: Sequence[ChunkS
     return created
 
 
+async def create_unchecked(session: AsyncSession, job_id: int, start: int, end: int) -> int:
+    """Один блок без проверки перекрытия: повтор ошибочных id ложится поверх закрытых блоков.
+
+    Возвращает 1, если блок создан, 0, если точно такой уже есть.
+    """
+    stmt = (
+        insert(RangeChunk)
+        .values(job_id=job_id, start=start, end=end, next_id=start)
+        .on_conflict_do_nothing(constraint="uq_range_chunks_job_id_start_end")
+        .returning(RangeChunk.id)
+    )
+    return len((await session.execute(stmt)).all())
+
+
 def _job_is_open_to(worker_id: int):
     """Задание выполняется и либо открыто всем агентам, либо агент в его списке (job_workers)."""
     has_list = exists().where(JobWorker.job_id == Job.id)
@@ -283,14 +297,17 @@ _CANCELLING_JOBS = (JobStatus.STOPPING, JobStatus.STOPPED, JobStatus.FAILED)
 
 
 async def has_blocks_to_cancel(session: AsyncSession, worker_id: int) -> bool:
-    """У агента есть блок задания, которое останавливают или которое упало."""
+    """У агента есть блок задания, которое останавливают или упало, или его с задания сняли."""
+    # агент снят с задания, у которого есть список агентов: блок надо бросить
+    has_list = exists().where(JobWorker.job_id == Job.id)
+    in_list = exists().where(JobWorker.job_id == Job.id, JobWorker.worker_id == worker_id)
     found = await session.scalar(
         select(RangeChunk.id)
         .join(Job, Job.id == RangeChunk.job_id)
         .where(
             RangeChunk.leased_by == worker_id,
             RangeChunk.status == ChunkStatus.LEASED,
-            Job.status.in_(_CANCELLING_JOBS),
+            or_(Job.status.in_(_CANCELLING_JOBS), and_(has_list, ~in_list)),
         )
         .limit(1)
     )
