@@ -186,6 +186,25 @@ async def _check_workers(session: AsyncSession, workers: Sequence[WorkerAssignme
         raise JobValidationError(f"unknown workers: {missing}")
 
 
+async def start_job(session: AsyncSession, job_id: int, *, user_id: int | None = None) -> Job:
+    """Запускает созданное задание: created -> validating -> running. У running ничего не делает."""
+    job = await get_for_update(session, job_id)
+    if job.status is JobStatus.RUNNING:
+        return job
+    if job.status is not JobStatus.CREATED:
+        raise JobConflictError(f"job is {job.status.value}, only a created job can be started")
+    await transition(session, job_id, JobStatus.VALIDATING, user_id=user_id)
+    return await transition(session, job_id, JobStatus.RUNNING, user_id=user_id)
+
+
+async def resume_job(session: AsyncSession, job_id: int, *, user_id: int | None = None) -> Job:
+    """Возобновляет приостановленное или остановленное задание, блоки идут с сохранённого next_id.
+
+    Из completed и failed вернуться нельзя: это решает таблица переходов (`InvalidTransitionError`).
+    """
+    return await transition(session, job_id, JobStatus.RUNNING, user_id=user_id)
+
+
 # У этих заданий лимиты уже не имеют смысла
 _LOCKED = frozenset({JobStatus.COMPLETED, JobStatus.FAILED})
 
@@ -258,6 +277,8 @@ async def worker_settings(session: AsyncSession, worker: Worker) -> tuple[int, f
 
 
 __all__ = [
+    "resume_job",
+    "start_job",
     "JobConflictError",
     "worker_settings",
     "update_job",

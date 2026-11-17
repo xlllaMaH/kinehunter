@@ -1,6 +1,6 @@
 """API заданий для фронта: создание, карточка и управление (этап 6)."""
 
-from collections.abc import Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from typing import Annotated
 
 from fastapi import APIRouter, Query, status
@@ -22,6 +22,7 @@ from coordinator.db.models import Job, JobWorker
 from coordinator.db.repo import jobs as jobs_repo
 from coordinator.domain.limits import JobLimits
 from coordinator.domain.ranges import IdRange, RangeError
+from coordinator.domain.states import InvalidTransitionError
 from coordinator.services import jobs as jobs_service
 from coordinator.services.jobs import JobValidationError, WorkerAssignment
 
@@ -142,3 +143,31 @@ async def patch_job(job_id: int, body: JobPatchRequest, session: SessionDep) -> 
     except jobs_service.JobConflictError as exc:
         raise ApiError(409, "job_state_conflict", str(exc)) from exc
     return await job_detail(session, job)
+
+
+def _conflict(exc: Exception) -> ApiError:
+    return ApiError(409, "invalid_transition", str(exc))
+
+
+async def _run_action(
+    session: AsyncSession, job_id: int, action: Callable[..., Awaitable[Job]]
+) -> JobDetail:
+    try:
+        job = await action(session, job_id)
+    except jobs_service.JobNotFoundError as exc:
+        raise ApiError(404, "job_not_found", str(exc)) from exc
+    except (InvalidTransitionError, jobs_service.JobConflictError) as exc:
+        raise _conflict(exc) from exc
+    return await job_detail(session, job)
+
+
+@router.post("/{job_id}/start", response_model=JobDetail)
+async def start_job(job_id: int, session: SessionDep) -> JobDetail:
+    """Запускает созданное задание: оно становится running, агенты начинают брать блоки."""
+    return await _run_action(session, job_id, jobs_service.start_job)
+
+
+@router.post("/{job_id}/resume", response_model=JobDetail)
+async def resume_job(job_id: int, session: SessionDep) -> JobDetail:
+    """Возобновляет приостановленное или остановленное задание с сохранённого места."""
+    return await _run_action(session, job_id, jobs_service.resume_job)
