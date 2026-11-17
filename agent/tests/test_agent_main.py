@@ -1,4 +1,5 @@
 import asyncio
+import logging
 import os
 import subprocess
 import sys
@@ -54,8 +55,16 @@ async def test_stop_handlers_install_without_error() -> None:
 
 
 def test_configure_logging_accepts_levels() -> None:
-    configure_logging("WARNING")
-    configure_logging("DEBUG")
+    root = logging.getLogger()
+    saved, level = list(root.handlers), root.level
+    try:
+        configure_logging("WARNING")
+        assert root.level == logging.WARNING
+        configure_logging("DEBUG", service="agent:worker-test")
+        assert root.level == logging.DEBUG
+    finally:  # настройка корневого логгера не должна переживать тест
+        root.handlers[:] = saved
+        root.setLevel(level)
 
 
 def run_agent(env: dict[str, str]) -> subprocess.CompletedProcess[str]:

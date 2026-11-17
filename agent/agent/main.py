@@ -26,21 +26,16 @@ from agent.runtime import until_stopped
 from agent.storage import cleanup_partials
 from agent.target import TargetClient, make_http_client
 from agent.worker import work_loop
+from shared import logs
 
 logger = logging.getLogger("agent")
 
 HTTP_TIMEOUT_S = 10.0
 
 
-def configure_logging(level: str) -> None:
-    logging.basicConfig(
-        level=level,
-        format="%(asctime)s %(levelname)s %(name)s: %(message)s",
-        stream=sys.stderr,
-        force=True,
-    )
-    # httpx на уровне INFO печатает каждый запрос целиком (с адресами): это шум и риск утечки
-    logging.getLogger("httpx").setLevel(logging.WARNING)
+def configure_logging(level: str, *, service: str = "agent") -> None:
+    """JSON-логи с маскированием секретов (6.22), httpx приглушён: он печатает адреса."""
+    logs.configure_logging(service=service, level=level)
 
 
 def install_stop_handlers(stop: asyncio.Event) -> None:
@@ -194,7 +189,8 @@ def main() -> int:
         )
         print(f"agent: invalid configuration: {problems}", file=sys.stderr)  # noqa: T201
         return 2
-    configure_logging(settings.log_level)
+    configure_logging(settings.log_level, service=f"agent:{settings.worker_name}")
+    logs.register_secret(settings.enrollment_key.get_secret_value())
     try:
         with suppress(KeyboardInterrupt):
             asyncio.run(run(settings))

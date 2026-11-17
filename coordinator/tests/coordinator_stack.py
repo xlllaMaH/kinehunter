@@ -183,6 +183,7 @@ async def api(migrated: Stack) -> AsyncIterator[Api]:
         agent_enrollment_key=ENROLLMENT_KEY,  # type: ignore[arg-type]
         jwt_secret=JWT_SECRET,  # type: ignore[arg-type]
         cookie_secure=False,  # тестовый клиент ходит по http
+        configure_logs=False,  # перехват логов pytest не трогаем
         reaper_enabled=False,  # тесты сами задают аренды и сроки: фоновая уборка им бы мешала
         producer_enabled=False,  # и фоновое создание блоков тоже
         aggregator_enabled=False,  # цифры в тестах считаются по требованию

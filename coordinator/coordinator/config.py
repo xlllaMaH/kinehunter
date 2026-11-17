@@ -43,6 +43,9 @@ class Settings(BaseSettings):
     # Подбор пароля: столько неудач подряд с одного адреса на один логин, и вход закрыт на срок
     login_max_failures: int = Field(default=5, ge=1)
     login_lockout_s: int = Field(default=300, gt=0)
+    # Логи: уровень и включение JSON-логов (в тестах выключено, чтобы не трогать их перехват)
+    log_level: str = "INFO"
+    configure_logs: bool = True
     # Снимок агента в Redis живёт три heartbeat: пропал агент, пропал и снимок
     worker_state_ttl_s: int = Field(default=15, gt=0)
     # Reaper (фоновая уборка за пропавшими агентами): как часто работает, через сколько пропущенных

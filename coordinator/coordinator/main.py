@@ -3,6 +3,7 @@
 import asyncio
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager, suppress
+from urllib.parse import urlsplit
 
 from fastapi import FastAPI
 
@@ -16,6 +17,21 @@ from coordinator.background.reaper import reaper_loop
 from coordinator.config import Settings, get_settings
 from coordinator.db.session import create_engine, create_session_factory
 from coordinator.redis import create_redis
+from shared import logs
+
+
+def secret_values(cfg: Settings) -> list[str]:
+    """Секреты из настроек: ни один из них не должен попасть в лог, где бы он ни встретился."""
+    values: list[str] = []
+    for secret in (cfg.database_url, cfg.redis_url, cfg.agent_enrollment_key, cfg.jwt_secret):
+        if secret is not None:
+            values.append(secret.get_secret_value())
+    # пароль из адреса подключения отдельно: в лог он может попасть без остального адреса
+    for url in values[:2]:
+        password = urlsplit(url).password
+        if password:
+            values.append(password)
+    return values
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -23,6 +39,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         # настройки читаются при старте, а не при импорте: модуль импортируется и без env
         cfg = settings or get_settings()
+        if cfg.configure_logs:
+            logs.configure_logging(service="coordinator", level=cfg.log_level)
+        logs.register_secrets(secret_values(cfg))
         engine = create_engine(cfg.database_url.get_secret_value())
         redis = create_redis(cfg.redis_url.get_secret_value())
         app.state.engine = engine
