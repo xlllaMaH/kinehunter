@@ -1,0 +1,104 @@
+"""Настоящий SSH-сервер на asyncssh внутри теста: проверяем клиент без Docker и без сети.
+
+Сервер принимает пароль и/или ключ, отвечает на команды по заготовленным ответам и запоминает всё,
+что ему прислали (команды и файлы, залитые через `cat > путь`).
+"""
+
+import re
+from collections.abc import Callable
+from typing import Any
+
+import asyncssh
+
+Reply = tuple[str, str, int]  # stdout, stderr, код возврата
+
+
+class _Auth(asyncssh.SSHServer):
+    def __init__(self, parent: "FakeSshd") -> None:
+        self.parent = parent
+
+    def begin_auth(self, username: str) -> bool:
+        return True
+
+    def password_auth_supported(self) -> bool:
+        return self.parent.password is not None
+
+    def validate_password(self, username: str, password: str) -> bool:
+        return username == self.parent.user and password == self.parent.password
+
+    def public_key_auth_supported(self) -> bool:
+        return self.parent.authorized_key is not None
+
+    def validate_public_key(self, username: str, key: asyncssh.SSHKey) -> bool:
+        authorized = self.parent.authorized_key
+        return (
+            username == self.parent.user
+            and authorized is not None
+            and key.export_public_key() == authorized.export_public_key()
+        )
+
+
+class FakeSshd:
+    def __init__(
+        self,
+        *,
+        user: str = "deploy",
+        password: str | None = None,
+        authorized_key: asyncssh.SSHKey | None = None,
+        replies: list[tuple[str, Reply]] | None = None,
+        handler: Callable[[str], Reply] | None = None,
+    ) -> None:
+        self.user = user
+        self.password = password
+        self.authorized_key = authorized_key
+        self.host_key = asyncssh.generate_private_key("ssh-ed25519")
+        self.replies = replies or []
+        self.handler = handler
+        self.commands: list[str] = []
+        self.uploads: dict[str, bytes] = {}
+        self.port = 0
+        self._server: Any = None
+
+    @property
+    def host_key_text(self) -> str:
+        return self.host_key.export_public_key().decode().strip()
+
+    @property
+    def fingerprint(self) -> str:
+        return self.host_key.get_fingerprint("sha256")
+
+    def reply_for(self, command: str) -> Reply:
+        if self.handler is not None:
+            return self.handler(command)
+        for pattern, reply in self.replies:
+            if re.search(pattern, command):
+                return reply
+        return ("", "", 0)
+
+    async def _process(self, process: asyncssh.SSHServerProcess[bytes]) -> None:
+        command = process.command or ""
+        self.commands.append(command)
+        upload = re.search(r"cat > ('[^']*'|\S+)", command)
+        if upload:
+            data = await process.stdin.read()
+            self.uploads[upload.group(1).strip("'")] = data
+        stdout, stderr, code = self.reply_for(command)
+        process.stdout.write(stdout.encode())
+        process.stderr.write(stderr.encode())
+        process.exit(code)
+
+    async def start(self) -> "FakeSshd":
+        self._server = await asyncssh.create_server(
+            lambda: _Auth(self),
+            "127.0.0.1",
+            0,
+            server_host_keys=[self.host_key],
+            process_factory=self._process,
+            encoding=None,
+        )
+        self.port = self._server.sockets[0].getsockname()[1]
+        return self
+
+    async def stop(self) -> None:
+        self._server.close()
+        await self._server.wait_closed()
