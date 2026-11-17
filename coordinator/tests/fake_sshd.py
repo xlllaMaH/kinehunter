@@ -102,3 +102,19 @@ class FakeSshd:
     async def stop(self) -> None:
         self._server.close()
         await self._server.wait_closed()
+
+
+def healthy(command: str) -> tuple[str, str, int]:
+    if "os-release" in command:
+        return ("Debian GNU/Linux 12\nx86_64\n", "", 0)
+    if command.startswith("python3 --version"):
+        return ("Python 3.12.4\n", "", 0)
+    if "import venv" in command:
+        return ("", "", 0)
+    if "systemctl is-system-running" in command:
+        return ("running\n", "", 0)
+    if "ffmpeg" in command:
+        return ("ffmpeg version 7.1.1\n", "", 0)
+    if command.startswith("df"):
+        return ("/dev/sda1 100000000 1000000 90000000 2% /\n", "", 0)
+    return ("", "", 0)

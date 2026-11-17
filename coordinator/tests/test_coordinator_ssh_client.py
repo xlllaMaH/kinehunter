@@ -7,7 +7,7 @@ import pytest
 from coordinator.domain.enums import ServerAuthType
 from coordinator.ssh import client
 from coordinator.ssh.client import HostKeyMismatchError, SshError, SshTarget
-from fake_sshd import FakeSshd
+from fake_sshd import FakeSshd, healthy
 
 PASSWORD = "hunter2-very-secret"
 
@@ -122,22 +122,6 @@ async def test_put_file_failure_is_an_error(sshd: FakeSshd) -> None:
         with pytest.raises(SshError) as error:
             await client.put_file(conn, b"x", "/root/x")
     assert error.value.code == "upload_failed"
-
-
-def healthy(command: str) -> tuple[str, str, int]:
-    if "os-release" in command:
-        return ("Debian GNU/Linux 12\nx86_64\n", "", 0)
-    if command.startswith("python3 --version"):
-        return ("Python 3.12.4\n", "", 0)
-    if "import venv" in command:
-        return ("", "", 0)
-    if "systemctl is-system-running" in command:
-        return ("running\n", "", 0)
-    if "ffmpeg" in command:
-        return ("ffmpeg version 7.1.1\n", "", 0)
-    if command.startswith("df"):
-        return ("/dev/sda1 100000000 1000000 90000000 2% /\n", "", 0)
-    return ("", "", 0)
 
 
 async def check(sshd: FakeSshd, user: str = "deploy") -> client.ServerCheck:
