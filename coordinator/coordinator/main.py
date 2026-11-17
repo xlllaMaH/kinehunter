@@ -7,7 +7,17 @@ from urllib.parse import urlsplit
 
 from fastapi import FastAPI
 
-from coordinator.api import audit, auth, errors, health, jobs, stream, worker_admin, workers
+from coordinator.api import (
+    audit,
+    auth,
+    errors,
+    health,
+    jobs,
+    metrics,
+    stream,
+    worker_admin,
+    workers,
+)
 from coordinator.audit import audit_middleware
 from coordinator.background.aggregator import aggregator_loop
 from coordinator.background.lifecycle import lifecycle_loop
@@ -16,6 +26,7 @@ from coordinator.background.producer import producer_loop
 from coordinator.background.reaper import reaper_loop
 from coordinator.config import Settings, get_settings
 from coordinator.db.session import create_engine, create_session_factory
+from coordinator.prom import http_metrics_middleware
 from coordinator.redis import create_redis
 from shared import logs
 
@@ -74,7 +85,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     application = FastAPI(title="Video discovery coordinator", lifespan=lifespan)
     errors.install(application)
     application.middleware("http")(audit_middleware)
+    application.middleware("http")(http_metrics_middleware)
     application.include_router(health.router)
+    application.include_router(metrics.router)
     application.include_router(audit.router)
     application.include_router(auth.router)
     application.include_router(jobs.router)
