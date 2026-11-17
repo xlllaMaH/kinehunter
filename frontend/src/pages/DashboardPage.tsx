@@ -8,20 +8,19 @@ import {
   Paper,
   Progress,
   Stack,
-  Table,
   Text,
   Title,
 } from "@mantine/core";
-import { useMediaQuery } from "@mantine/hooks";
 import { Link } from "react-router-dom";
 
 import { JobStats } from "../components/JobStats";
-import { formatBytes, formatInt, formatNumber, formatPercent } from "../format";
-import { JOB_STATUS, WORKER_STATUS, view } from "../labels";
+import { WorkerActivity } from "../components/WorkerActivity";
+import { formatInt, formatPercent } from "../format";
+import { JOB_STATUS, view } from "../labels";
 import { JobControls } from "../jobs/JobControls";
 import { useJob } from "../jobs/queries";
 import { useStream } from "../stream/StreamContext";
-import type { LiveJob, LiveWorker } from "../stream/types";
+import type { LiveJob } from "../stream/types";
 
 function JobRange({ jobId }: { jobId: number }) {
   const { data } = useJob(jobId);
@@ -80,76 +79,6 @@ function LiveJobCard({ job }: { job: LiveJob }) {
   );
 }
 
-function WorkersCompact({ workers }: { workers: LiveWorker[] }) {
-  // На телефоне вместо таблицы с боковой прокруткой простые карточки
-  const phone = useMediaQuery("(max-width: 47.99em)", false);
-  if (phone) {
-    return (
-      <Stack gap="xs">
-        {workers.map((w) => {
-          const status = view(WORKER_STATUS, w.status);
-          const cpu = w.resources?.cpu_percent;
-          return (
-            <Paper key={w.id} withBorder p="sm" data-worker-card={w.id}>
-              <Group justify="space-between" wrap="nowrap">
-                <Text fw={600}>{w.name}</Text>
-                <Badge color={status.color} variant="light">
-                  {status.label}
-                </Badge>
-              </Group>
-              <Text size="xs" c="dimmed">
-                CPU {cpu == null ? "—" : `${formatNumber(cpu)}%`} · свободно{" "}
-                {formatBytes(w.resources?.disk_free ?? w.disk_free)} · потоков {formatInt(w.threads)} ·
-                загрузок {formatInt(w.downloads)}
-              </Text>
-            </Paper>
-          );
-        })}
-      </Stack>
-    );
-  }
-  return (
-    <Table.ScrollContainer minWidth={520}>
-      <Table verticalSpacing="xs" highlightOnHover>
-        <Table.Thead>
-          <Table.Tr>
-            <Table.Th>Агент</Table.Th>
-            <Table.Th>Статус</Table.Th>
-            <Table.Th ta="right">CPU</Table.Th>
-            <Table.Th ta="right">Диск свободно</Table.Th>
-            <Table.Th ta="right">Потоки</Table.Th>
-            <Table.Th ta="right">Загрузки</Table.Th>
-          </Table.Tr>
-        </Table.Thead>
-        <Table.Tbody>
-          {workers.map((w) => {
-            const status = view(WORKER_STATUS, w.status);
-            const free = w.resources?.disk_free ?? w.disk_free;
-            return (
-              <Table.Tr key={w.id}>
-                <Table.Td>{w.name}</Table.Td>
-                <Table.Td>
-                  <Badge color={status.color} variant="light">
-                    {status.label}
-                  </Badge>
-                </Table.Td>
-                <Table.Td ta="right">
-                  {w.resources?.cpu_percent == null
-                    ? "—"
-                    : `${formatNumber(w.resources.cpu_percent)}%`}
-                </Table.Td>
-                <Table.Td ta="right">{formatBytes(free)}</Table.Td>
-                <Table.Td ta="right">{formatInt(w.threads)}</Table.Td>
-                <Table.Td ta="right">{formatInt(w.downloads)}</Table.Td>
-              </Table.Tr>
-            );
-          })}
-        </Table.Tbody>
-      </Table>
-    </Table.ScrollContainer>
-  );
-}
-
 export function DashboardPage() {
   const { status, snapshot } = useStream();
 
@@ -182,16 +111,7 @@ export function DashboardPage() {
             snapshot.jobs.map((job) => <LiveJobCard key={job.id} job={job} />)
           )}
 
-          <Paper withBorder p="md">
-            <Group justify="space-between" mb="xs">
-              <Title order={4}>Агенты</Title>
-              <Text size="sm" c="dimmed" data-testid="workers-online">
-                онлайн {formatInt(snapshot.totals.workers_online)} из{" "}
-                {formatInt(snapshot.workers.length)}
-              </Text>
-            </Group>
-            <WorkersCompact workers={snapshot.workers} />
-          </Paper>
+          <WorkerActivity workers={snapshot.workers} online={snapshot.totals.workers_online} />
         </>
       )}
     </Stack>

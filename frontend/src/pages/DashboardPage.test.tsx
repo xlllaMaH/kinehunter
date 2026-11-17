@@ -37,7 +37,18 @@ const WORKER = {
   resources: { cpu_percent: 37.5, disk_free: 9 * 1024 ** 3 },
   downloads: 2,
   leased_chunks: 1,
+  work: [
+    {
+      job_id: 7,
+      job_name: "Прогон 0–999",
+      chunks: [{ start: 200_810_265, end: 200_810_289, ids_done: 10, ids_total: 25 }],
+      downloads: 2,
+      bytes_done: 14 * 1024 ** 2,
+    },
+  ],
 };
+
+const IDLE = { ...WORKER, id: 2, name: "worker-02", downloads: 0, leased_chunks: 0, work: [] };
 
 function snapshot(job: Record<string, unknown> = {}) {
   return sampleSnapshot({
@@ -76,8 +87,7 @@ describe("дашборд", () => {
   it("показывает цифры, посчитанные сервером", async () => {
     setup(["operator"]);
     await showSnapshot();
-    const card = await screen.findByText("Прогон 0–999");
-    expect(card).toBeInTheDocument();
+    expect((await screen.findAllByText("Прогон 0–999")).length).toBeGreaterThan(0);
     const stat = (label: string) => within(document.querySelector(`[data-stat="${label}"]`)!);
     expect(stat("Скорость").getByText(/41,5 id\/с/)).toBeInTheDocument();
     expect(stat("Осталось (ETA)").getByText("3 мин 20 с")).toBeInTheDocument();
@@ -87,22 +97,49 @@ describe("дашборд", () => {
     expect(stat("Закрыто (403)").getByText("3")).toBeInTheDocument();
     expect(stat("Ошибки").getByText("2")).toBeInTheDocument();
     expect(screen.getByText(/250 из 1\s000/)).toBeInTheDocument();
-    expect(screen.getByTestId("workers-online")).toHaveTextContent("онлайн 1 из 1");
-    expect(screen.getByText("37,5%")).toBeInTheDocument();
+    expect(screen.getByTestId("workers-online")).toHaveTextContent("работают 1, онлайн 1 из 1");
     expect(await screen.findByText(/Диапазон: 0 — 999/)).toBeInTheDocument();
   });
 
-  it("без активных заданий пишет об этом, агентов всё равно показывает", async () => {
+  it("без активных заданий пишет об этом, а занятость агентов берёт из снимка", async () => {
     setup(["viewer"]);
-    await showSnapshot(sampleSnapshot({ workers: [WORKER] }));
+    await showSnapshot(sampleSnapshot({ workers: [IDLE] }));
     expect(await screen.findByText("Сейчас нет активных заданий.")).toBeInTheDocument();
-    expect(screen.getByText("worker-01")).toBeInTheDocument();
+    expect(screen.getByText(/Сейчас никто не работает/)).toBeInTheDocument();
+  });
+
+  it("пишет, какой агент на каком задании и что делает; свободных агентов не показывает", async () => {
+    setup(["viewer"]);
+    await showSnapshot(
+      sampleSnapshot({
+        jobs: [JOB],
+        workers: [WORKER, IDLE],
+        totals: { ids_per_s: 1, bytes_per_s: 0, workers_online: 2, jobs_running: 1 },
+      }),
+    );
+    await screen.findAllByText("Прогон 0–999");
+    const row = within(document.querySelector("[data-worker-work='1']") as HTMLElement);
+    expect(row.getByText("worker-01")).toBeInTheDocument();
+    expect(row.getByRole("link", { name: "Прогон 0–999" })).toHaveAttribute("href", "/jobs/7");
+    expect(row.getByText(/id 200\s810\s265 – 200\s810\s289/)).toBeInTheDocument();
+    expect(row.getByText(/10 из 25 · 40%/)).toBeInTheDocument();
+    expect(row.getByText(/2 видео/)).toHaveTextContent("14 МБ");
+    expect(document.querySelector("[data-worker-work='2']")).toBeNull();
+    expect(screen.getByTestId("workers-online")).toHaveTextContent("работают 1, онлайн 2 из 2");
+    expect(screen.getByRole("link", { name: "Все агенты" })).toHaveAttribute("href", "/workers");
+  });
+
+  it("старый сервер без поля work: блок просто пустой, ничего не падает", async () => {
+    setup(["viewer"]);
+    const old = { ...WORKER, work: undefined };
+    await showSnapshot(sampleSnapshot({ jobs: [JOB], workers: [old] }));
+    expect(await screen.findByText(/Сейчас никто не работает/)).toBeInTheDocument();
   });
 
   it("наблюдатель не видит кнопок управления, оператор видит", async () => {
     setup(["viewer"]);
     await showSnapshot();
-    await screen.findByText("Прогон 0–999");
+    await screen.findAllByText("Прогон 0–999");
     expect(screen.queryByRole("button", { name: "Пауза" })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Стоп" })).not.toBeInTheDocument();
   });
@@ -159,24 +196,6 @@ describe("дашборд", () => {
     await userEvent.setup().click(stops[0]!);
     const dialog = await screen.findByRole("dialog");
     expect(dialog).toHaveTextContent("Прогон 0–999");
-  });
-
-  it("на узком экране агенты показываются карточками, а не таблицей", async () => {
-    const original = window.matchMedia;
-    window.matchMedia = (query: string) =>
-      ({ ...original(query), matches: query.includes("max-width") }) as MediaQueryList;
-    try {
-      setup(["viewer"]);
-      await showSnapshot();
-      await screen.findByText("Прогон 0–999");
-      const card = document.querySelector("[data-worker-card='1']") as HTMLElement;
-      expect(card).toBeTruthy();
-      expect(card).toHaveTextContent("worker-01");
-      expect(card).toHaveTextContent("37,5%");
-      expect(document.querySelector("table")).toBeNull();
-    } finally {
-      window.matchMedia = original;
-    }
   });
 
   it("на паузе вместо «Пауза» предлагает «Продолжить»", async () => {

@@ -34,6 +34,23 @@ export interface LiveJob {
   bytes_per_s: number;
 }
 
+/** Блок id, который агент сейчас проверяет; проценты и счётчики посчитал сервер. */
+export interface LiveWorkChunk {
+  start: number;
+  end: number;
+  ids_done: number;
+  ids_total: number;
+}
+
+/** Чем агент занят по одному заданию: блоки в работе и скачиваемые видео. */
+export interface LiveWork {
+  job_id: number;
+  job_name: string;
+  chunks: LiveWorkChunk[];
+  downloads: number;
+  bytes_done: number;
+}
+
 export interface LiveWorker {
   id: number;
   name: string;
@@ -44,6 +61,8 @@ export interface LiveWorker {
   resources: ResourceSnapshot | null;
   downloads: number;
   leased_chunks: number;
+  /** Где агент работает; у свободного агента пусто. Поля может не быть у старого сервера. */
+  work?: LiveWork[];
 }
 
 export interface Snapshot {
