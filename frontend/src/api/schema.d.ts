@@ -620,7 +620,7 @@ export interface components {
              * Bytes Done
              * @default 0
              */
-            bytes_done: number;
+            bytes_done?: number;
         };
         /** AuditOut */
         AuditOut: {
@@ -774,7 +774,7 @@ export interface components {
              * Cancelled
              * @default false
              */
-            cancelled: boolean;
+            cancelled?: boolean;
         };
         /** HTTPValidationError */
         HTTPValidationError: {
@@ -893,14 +893,14 @@ export interface components {
              * Range Start
              * @default 0
              */
-            range_start: number;
+            range_start?: number;
             /** Range End */
             range_end?: number | null;
             /**
              * Chunk Size
              * @default 1000
              */
-            chunk_size: number;
+            chunk_size?: number;
             limits?: components["schemas"]["JobLimits"];
             /** Workers */
             workers?: components["schemas"]["JobWorkerRef"][];
@@ -908,12 +908,12 @@ export interface components {
              * First Chunks
              * @default 10
              */
-            first_chunks: number;
+            first_chunks?: number;
             /**
              * Autostart
              * @default false
              */
-            autostart: boolean;
+            autostart?: boolean;
         };
         /** JobDetail */
         JobDetail: {
@@ -1048,7 +1048,7 @@ export interface components {
              * Ok
              * @default true
              */
-            ok: boolean;
+            ok?: boolean;
         };
         /**
          * OperationResult
@@ -1072,7 +1072,7 @@ export interface components {
              * Ok
              * @default true
              */
-            ok: boolean;
+            ok?: boolean;
             /** Lease Until */
             lease_until?: string | null;
             /** Item Ids */
@@ -1102,7 +1102,7 @@ export interface components {
              * Limit
              * @default 10
              */
-            limit: number;
+            limit?: number;
         };
         /** QueuedDownloadsResponse */
         QueuedDownloadsResponse: {
@@ -1187,7 +1187,7 @@ export interface components {
              * Rotated
              * @default true
              */
-            rotated: boolean;
+            rotated?: boolean;
             /** Grace S */
             grace_s: number;
         };

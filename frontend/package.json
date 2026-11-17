@@ -10,7 +10,7 @@
     "typecheck": "tsc --noEmit",
     "lint": "eslint .",
     "test": "vitest run",
-    "api:gen": "openapi-typescript openapi.json -o src/api/schema.d.ts"
+    "api:gen": "openapi-typescript openapi.json --default-non-nullable false -o src/api/schema.d.ts"
   },
   "dependencies": {
     "@mantine/core": "9.8.0",

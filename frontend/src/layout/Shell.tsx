@@ -17,6 +17,8 @@ import { useAuth } from "../auth/AuthContext";
 import { ROLE_LABELS } from "../auth/roles";
 import { NAV_ITEMS } from "../nav";
 import { DashboardPage } from "../pages/DashboardPage";
+import { JobDetailPage } from "../pages/JobDetailPage";
+import { JobsPage } from "../pages/JobsPage";
 import { Placeholder } from "../pages/Placeholder";
 import { LiveBadge } from "../stream/LiveBadge";
 
@@ -92,8 +94,10 @@ export function Shell() {
       <AppShell.Main>
         <Routes>
           <Route path="/" element={<DashboardPage />} />
+          <Route path="/jobs" element={<JobsPage />} />
+          <Route path="/jobs/:id" element={<JobDetailPage />} />
           {items
-            .filter((item) => item.path !== "/")
+            .filter((item) => item.path !== "/" && item.path !== "/jobs")
             .map((item) => (
               <Route key={item.path} path={item.path} element={<Placeholder title={item.label} />} />
             ))}

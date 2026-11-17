@@ -56,10 +56,21 @@ const REASONS: Record<string, string> = {
   not_authenticated: "Нужно войти",
   job_not_found: "Задание не найдено",
   worker_not_found: "Агент не найден",
-  invalid_transition: "Сейчас это действие для задания недоступно",
+  invalid_transition: "Сейчас это действие недоступно",
   job_state_conflict: "Состояние задания не позволяет это изменить",
+  invalid_job: "Проверьте значения",
+  invalid_worker: "Проверьте значения",
   too_many_streams: "Слишком много открытых окон с живыми данными",
 };
+
+// Для этих кодов к русскому пояснению добавляем точный текст сервера: в нём причина
+// (например, «last worker cannot be removed» или «threads must be between 1 and 1024»).
+const SHOW_SERVER_DETAIL = new Set([
+  "invalid_transition",
+  "job_state_conflict",
+  "invalid_job",
+  "invalid_worker",
+]);
 
 /** Разбор тела ошибки: `{code, detail}` или 422 со списком `detail: [{loc, msg}]`. */
 export function toApiError(status: number, body: unknown): ApiError {
@@ -75,7 +86,9 @@ export function toApiError(status: number, body: unknown): ApiError {
   } else {
     detail = `Ошибка ${status}`;
   }
-  return new ApiError(status, code, REASONS[code] ?? detail);
+  const reason = REASONS[code];
+  const message = reason ? (SHOW_SERVER_DETAIL.has(code) ? `${reason}: ${detail}` : reason) : detail;
+  return new ApiError(status, code, message);
 }
 
 interface Result<T> {
