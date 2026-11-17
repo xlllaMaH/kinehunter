@@ -5,17 +5,15 @@ import {
   Burger,
   Button,
   Group,
-  NavLink,
   Text,
   Title,
   useMantineColorScheme,
 } from "@mantine/core";
-import { useDisclosure } from "@mantine/hooks";
-import { NavLink as RouterLink, Route, Routes } from "react-router-dom";
+import { useDisclosure, useMediaQuery } from "@mantine/hooks";
+import { Route, Routes } from "react-router-dom";
 
 import { useAuth } from "../auth/AuthContext";
 import { ROLE_LABELS } from "../auth/roles";
-import { NAV_ITEMS } from "../nav";
 import { AuditPage } from "../pages/AuditPage";
 import { DashboardPage } from "../pages/DashboardPage";
 import { EventsPage } from "../pages/EventsPage";
@@ -24,6 +22,8 @@ import { JobsPage } from "../pages/JobsPage";
 import { ResultsPage } from "../pages/ResultsPage";
 import { WorkersPage } from "../pages/WorkersPage";
 import { LiveBadge } from "../stream/LiveBadge";
+import { Sidebar } from "./Sidebar";
+import { useRail } from "./useRail";
 
 const SCHEMES = ["auto", "light", "dark"] as const;
 const SCHEME_ICON = { auto: "◐", light: "☀", dark: "☾" } as const;
@@ -47,13 +47,16 @@ function ColorSchemeToggle() {
 
 export function Shell() {
   const [opened, { toggle, close }] = useDisclosure();
-  const { user, role, can, logout } = useAuth();
-  const items = NAV_ITEMS.filter((item) => !item.adminOnly || can("admin"));
+  const { user, role, logout } = useAuth();
+  const [collapsed, toggleRail] = useRail();
+  // Узкая панель только на компьютере; на телефоне меню выезжает целиком
+  const desktop = useMediaQuery("(min-width: 48em)") ?? false;
+  const rail = collapsed && desktop;
 
   return (
     <AppShell
       header={{ height: 56 }}
-      navbar={{ width: 220, breakpoint: "sm", collapsed: { mobile: !opened } }}
+      navbar={{ width: rail ? 68 : 240, breakpoint: "sm", collapsed: { mobile: !opened } }}
       padding="md"
     >
       <AppShell.Header>
@@ -86,16 +89,8 @@ export function Shell() {
         </Group>
       </AppShell.Header>
 
-      <AppShell.Navbar p="xs">
-        {items.map((item) => (
-          <NavLink
-            key={item.path}
-            component={RouterLink}
-            to={item.path}
-            label={item.label}
-            onClick={close}
-          />
-        ))}
+      <AppShell.Navbar p="xs" aria-label="Разделы">
+        <Sidebar rail={rail} onNavigate={close} onToggleRail={toggleRail} />
       </AppShell.Navbar>
 
       <AppShell.Main>
