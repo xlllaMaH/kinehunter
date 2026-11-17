@@ -1,7 +1,7 @@
 SHELL := bash
 .DEFAULT_GOAL := help
 
-.PHONY: help install up down logs lint lint-py lint-front fmt test test-py test-front front-install front-build front-dev migrate seed e2e e2e2 stop-worker-02 start-worker-02 certs certs-renew
+.PHONY: help install up down logs lint lint-py lint-front fmt test test-py test-front front-install front-build front-dev api-gen migrate seed e2e e2e2 stop-worker-02 start-worker-02 certs certs-renew
 
 help: ## Показать список команд
 	@grep -E '^[a-z0-9-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  make %-16s %s\n", $$1, $$2}'
@@ -64,6 +64,10 @@ test-front: frontend/node_modules ## vitest во фронте
 
 front-build: frontend/node_modules ## Собрать фронт (tsc + vite build) в frontend/dist
 	cd frontend && npm run build
+
+api-gen: frontend/node_modules ## Выгрузить OpenAPI координатора и пересоздать типы фронта (после правок API)
+	cd coordinator && uv run python ../scripts/dump_openapi.py
+	cd frontend && npm run api:gen
 
 front-dev: frontend/node_modules ## Dev-сервер фронта на http://localhost:5173 (API через прокси на https://localhost:8443)
 	cd frontend && npm run dev

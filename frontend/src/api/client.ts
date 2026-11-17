@@ -1,0 +1,92 @@
+import createClient, { type Middleware } from "openapi-fetch";
+
+import { getCsrfToken } from "./csrf";
+import type { paths } from "./schema";
+
+const SAFE_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
+
+/** Ошибка API в одном виде: статус, машинный код сервера и текст для человека. */
+export class ApiError extends Error {
+  constructor(
+    readonly status: number,
+    readonly code: string,
+    message: string,
+  ) {
+    super(message);
+    this.name = "ApiError";
+  }
+}
+
+// Страница входа регистрирует здесь обработчик «сессия кончилась» (401 на любом запросе, кроме входа).
+let unauthorizedHandler: (() => void) | null = null;
+
+export function onUnauthorized(handler: (() => void) | null): void {
+  unauthorizedHandler = handler;
+}
+
+const csrfAndSession: Middleware = {
+  onRequest({ request }) {
+    const csrf = getCsrfToken();
+    if (csrf && !SAFE_METHODS.has(request.method.toUpperCase())) {
+      request.headers.set("X-CSRF-Token", csrf);
+    }
+    return request;
+  },
+  onResponse({ request, response }) {
+    const isLogin = new URL(request.url).pathname === "/api/auth/login";
+    if (response.status === 401 && !isLogin) unauthorizedHandler?.();
+    return response;
+  },
+};
+
+// Адрес берём у самой страницы: и в проде, и в dev (прокси Vite) браузер видит один origin,
+// поэтому cookie уходят сами, а CORS не нужен.
+// fetch берём в момент вызова, а не при создании клиента: так его можно подменить в тестах.
+export const api = createClient<paths>({
+  baseUrl: globalThis.location.origin,
+  fetch: (request) => globalThis.fetch(request),
+});
+api.use(csrfAndSession);
+
+const REASONS: Record<string, string> = {
+  invalid_credentials: "Неверный логин или пароль",
+  too_many_attempts: "Слишком много неудачных попыток входа, подождите несколько минут",
+  forbidden: "Недостаточно прав для этого действия",
+  csrf_failed: "Сессия устарела, обновите страницу",
+  not_authenticated: "Нужно войти",
+  job_not_found: "Задание не найдено",
+  worker_not_found: "Агент не найден",
+  invalid_transition: "Сейчас это действие для задания недоступно",
+  job_state_conflict: "Состояние задания не позволяет это изменить",
+  too_many_streams: "Слишком много открытых окон с живыми данными",
+};
+
+/** Разбор тела ошибки: `{code, detail}` или 422 со списком `detail: [{loc, msg}]`. */
+export function toApiError(status: number, body: unknown): ApiError {
+  const obj = (body ?? {}) as { code?: unknown; detail?: unknown };
+  const code = typeof obj.code === "string" ? obj.code : `http_${status}`;
+  let detail: string;
+  if (typeof obj.detail === "string") {
+    detail = obj.detail;
+  } else if (Array.isArray(obj.detail)) {
+    detail = obj.detail
+      .map((e: { loc?: unknown[]; msg?: string }) => `${(e.loc ?? []).slice(1).join(".")}: ${e.msg ?? ""}`)
+      .join("; ");
+  } else {
+    detail = `Ошибка ${status}`;
+  }
+  return new ApiError(status, code, REASONS[code] ?? detail);
+}
+
+interface Result<T> {
+  data?: T;
+  error?: unknown;
+  response: Response;
+}
+
+/** Превращает ответ openapi-fetch в значение или ApiError: удобно для useQuery и useMutation. */
+export async function unwrap<T>(call: Promise<Result<T>>): Promise<T> {
+  const { data, error, response } = await call;
+  if (!response.ok) throw toApiError(response.status, error);
+  return data as T;
+}
