@@ -25,6 +25,8 @@ x-agent-env: &agent-env
   DOWNLOAD_MAX_HEIGHT: ${DOWNLOAD_MAX_HEIGHT:-1080}
   # Ниже этого свободного места (МБ) агент не берёт новые блоки (тот же порог у координатора)
   MIN_FREE_SPACE_MB: ${MIN_FREE_SPACE_MB:-100}
+  # Сколько места (МБ) агент считает своим под файлы; 0 = без лимита (весь диск тома)
+  STORAGE_LIMIT_MB: ${STORAGE_LIMIT_MB:-0}
 
 services:
   postgres:

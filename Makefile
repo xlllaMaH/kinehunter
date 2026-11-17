@@ -1,7 +1,7 @@
 SHELL := bash
 .DEFAULT_GOAL := help
 
-.PHONY: help install up down logs lint lint-py lint-front fmt test test-py test-front front-install front-build front-dev api-gen migrate seed e2e e2e2 stop-worker-02 start-worker-02 certs certs-renew
+.PHONY: help install up up-real down logs lint lint-py lint-front fmt test test-py test-front front-install front-build front-dev api-gen migrate seed e2e e2e2 stop-worker-02 start-worker-02 certs certs-renew
 
 help: ## Показать список команд
 	@grep -E '^[a-z0-9-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  make %-16s %s\n", $$1, $$2}'
@@ -24,6 +24,10 @@ certs-renew: ## Выпустить новый сертификат взамен 
 up: .env deploy/certs/server.crt ## Поднять стенд и применить миграции (docker compose up -d --wait)
 	docker compose up -d --wait
 	@# up --wait не ждёт одноразовый migrate: ждём сами, код выхода миграции становится кодом make
+	docker compose wait migrate
+
+up-real: .env deploy/certs/server.crt ## Поднять стенд против настоящего kinescope.io (агенты с лимитом места 50 ГБ, см. docker-compose.real.yml)
+	docker compose -f docker-compose.yml -f docker-compose.real.yml up -d --wait
 	docker compose wait migrate
 
 down: ## Остановить стенд (данные БД сохраняются)
