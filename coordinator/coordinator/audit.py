@@ -25,6 +25,7 @@ ACTIONS: dict[tuple[str, str], str] = {
     ("POST", "/api/auth/logout"): "auth.logout",
     ("POST", "/api/jobs"): "job.create",
     ("PATCH", "/api/jobs/{job_id}"): "job.update",
+    ("DELETE", "/api/jobs/{job_id}"): "job.delete",
     ("POST", "/api/jobs/{job_id}/start"): "job.start",
     ("POST", "/api/jobs/{job_id}/pause"): "job.pause",
     ("POST", "/api/jobs/{job_id}/resume"): "job.resume",

@@ -1,10 +1,11 @@
 import { Alert, Anchor, Badge, Group, Paper, Progress, Stack, Table, Tabs, Text, Title } from "@mantine/core";
-import { Link, useParams, useSearchParams } from "react-router-dom";
+import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 
 import { JobStats } from "../components/JobStats";
 import { formatDateTime, formatInt, formatPercent } from "../format";
 import { CHUNK_STATUS, ITEM_STATUS, JOB_STATUS, view } from "../labels";
 import { JobAgentsTab } from "../jobs/JobAgentsTab";
+import { DeleteJobButton } from "../jobs/DeleteJobButton";
 import { JobControls } from "../jobs/JobControls";
 import { LimitsForm } from "../jobs/LimitsForm";
 import { useJob } from "../jobs/queries";
@@ -91,6 +92,7 @@ function Overview({ job }: { job: JobDetail }) {
 
 export function JobDetailPage() {
   const params = useParams();
+  const navigate = useNavigate();
   const id = Number(params.id);
   const [search, setSearch] = useSearchParams();
   const tab: Tab = (TABS as readonly string[]).includes(search.get("tab") ?? "")
@@ -128,7 +130,15 @@ export function JobDetailPage() {
             {statusView.label}
           </Badge>
         </Group>
-        <JobControls jobId={job.id} jobName={job.name} status={status} />
+        <Group gap="xs">
+          <JobControls jobId={job.id} jobName={job.name} status={status} />
+          <DeleteJobButton
+            jobId={job.id}
+            jobName={job.name}
+            status={status}
+            onDeleted={() => void navigate("/jobs")}
+          />
+        </Group>
       </Group>
 
       <Tabs

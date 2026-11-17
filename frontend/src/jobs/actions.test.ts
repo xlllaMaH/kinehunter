@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { actionsFor } from "./actions";
+import { actionsFor, canDelete } from "./actions";
 
 const names = (status: string) => actionsFor(status).map((a) => a.action);
 
@@ -20,6 +20,13 @@ describe("actionsFor", () => {
 
   it("у созданного есть запуск", () => {
     expect(names("created")).toEqual(["start"]);
+  });
+
+  it("удалять можно только неактивные задания", () => {
+    for (const s of ["created", "stopped", "completed", "failed"]) expect(canDelete(s)).toBe(true);
+    for (const s of ["running", "pausing", "paused", "stopping", "validating"]) {
+      expect(canDelete(s)).toBe(false);
+    }
   });
 
   it("у завершённых и переходных статусов кнопок нет", () => {

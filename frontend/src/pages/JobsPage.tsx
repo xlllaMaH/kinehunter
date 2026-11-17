@@ -20,6 +20,7 @@ import { Can } from "../auth/Can";
 import { formatDateTime, formatInt, formatPercent } from "../format";
 import { JOB_STATUS, view } from "../labels";
 import { CreateJobModal } from "../jobs/CreateJobModal";
+import { DeleteJobButton } from "../jobs/DeleteJobButton";
 import { JobControls } from "../jobs/JobControls";
 import { JOBS_PAGE_SIZE, useJobs } from "../jobs/queries";
 import type { JobDetail } from "../jobs/queries";
@@ -125,7 +126,10 @@ export function JobsPage() {
                     </Table.Td>
                     <Table.Td>{formatDateTime(job.created_at)}</Table.Td>
                     <Table.Td>
-                      <JobControls jobId={job.id} jobName={job.name} status={st} size="xs" />
+                      <Group gap="xs" wrap="nowrap">
+                        <JobControls jobId={job.id} jobName={job.name} status={st} size="xs" />
+                        <DeleteJobButton jobId={job.id} jobName={job.name} status={st} size="xs" />
+                      </Group>
                     </Table.Td>
                   </Table.Tr>
                 ))}
@@ -153,7 +157,10 @@ export function JobsPage() {
                     ? `проверено ${formatInt(processed)}`
                     : `${formatPercent(percent)} · ${formatInt(processed)}`}
                 </Text>
-                <JobControls jobId={job.id} jobName={job.name} status={st} size="xs" />
+                <Group gap="xs">
+                  <JobControls jobId={job.id} jobName={job.name} status={st} size="xs" />
+                  <DeleteJobButton jobId={job.id} jobName={job.name} status={st} size="xs" />
+                </Group>
               </Card>
             ))}
           </Stack>

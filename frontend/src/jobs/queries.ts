@@ -125,3 +125,17 @@ export function useJobWorkers(jobId: number) {
   });
   return { assign, unassign };
 }
+
+/** Удаление неактивного задания (только admin). Файлы на агентах остаются. */
+export function useDeleteJob() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (id: number) =>
+      unwrap(api.DELETE("/api/jobs/{job_id}", { params: { path: { job_id: id } } })),
+    onSuccess: () => {
+      showSuccess("Задание удалено");
+      void queryClient.invalidateQueries({ queryKey: jobKeys.all });
+    },
+    onError: (error) => showError(error),
+  });
+}

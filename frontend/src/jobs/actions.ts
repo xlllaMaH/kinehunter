@@ -33,3 +33,10 @@ export const ACTION_DONE: Record<JobAction, string> = {
   pause: "Пауза запрошена, блоки в работе дойдут до конца",
   stop: "Остановка запрошена",
 };
+
+// Удалять можно только то, над чем никто не работает (так же решает и сервер, который вернёт 409)
+const DELETABLE = new Set(["created", "stopped", "completed", "failed"]);
+
+export function canDelete(status: string): boolean {
+  return DELETABLE.has(status);
+}
