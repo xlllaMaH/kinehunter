@@ -532,7 +532,7 @@ SIGTERM: перестать брать новое, отправить после
 
 **Live-данные**
 
-- [ ] **6.15** `background/aggregator.py`: скорость, ETA, счётчики раз в 2 с → Redis
+- [x] **6.15** `background/aggregator.py`: скорость, ETA, счётчики раз в 2 с → Redis
 - [ ] **6.16** `GET /api/stream` (SSE)
 - [ ] **6.17** Снимки ресурсов в `worker_metrics` раз в 30 с
 

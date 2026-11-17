@@ -61,6 +61,10 @@ class Settings(BaseSettings):
     lifecycle_enabled: bool = True
     lifecycle_interval_s: float = Field(default=2.0, gt=0)
 
+    # Агрегатор живых цифр (6.15): скорость, ETA и счётчики в Redis, рассылка подписчикам SSE
+    aggregator_enabled: bool = True
+    aggregator_interval_s: float = Field(default=2.0, gt=0)
+
     @property
     def min_free_bytes(self) -> int:
         return self.min_free_space_mb * 1024 * 1024

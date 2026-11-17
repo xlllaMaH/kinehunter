@@ -119,6 +119,7 @@ async def api(migrated: Stack) -> AsyncIterator[Api]:
         agent_enrollment_key=ENROLLMENT_KEY,  # type: ignore[arg-type]
         reaper_enabled=False,  # тесты сами задают аренды и сроки: фоновая уборка им бы мешала
         producer_enabled=False,  # и фоновое создание блоков тоже
+        aggregator_enabled=False,  # цифры в тестах считаются по требованию
         lifecycle_enabled=False,  # переходы pausing/stopping тесты вызывают сами
     )
     app = create_app(settings)
