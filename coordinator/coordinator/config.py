@@ -34,6 +34,15 @@ class Settings(BaseSettings):
     total_rps: float = Field(default=30.0, gt=0, le=HARD_MAX_RPS)
     # После ротации токена прежний действует ещё столько секунд (агент берёт новый из heartbeat)
     token_rotation_grace_s: float = Field(default=12.0, gt=0)
+    # Вход пользователей (6.18). Без JWT_SECRET вход выключен (503): ключ не имеет значения по
+    # умолчанию. Короткий ключ подбирается, поэтому минимум 32 символа.
+    jwt_secret: SecretStr | None = None
+    jwt_ttl_s: int = Field(default=1800, gt=0)
+    # Cookie только по HTTPS; для разработки по голому http можно выключить
+    cookie_secure: bool = True
+    # Подбор пароля: столько неудач подряд с одного адреса на один логин, и вход закрыт на срок
+    login_max_failures: int = Field(default=5, ge=1)
+    login_lockout_s: int = Field(default=300, gt=0)
     # Снимок агента в Redis живёт три heartbeat: пропал агент, пропал и снимок
     worker_state_ttl_s: int = Field(default=15, gt=0)
     # Reaper (фоновая уборка за пропавшими агентами): как часто работает, через сколько пропущенных
@@ -84,6 +93,12 @@ class Settings(BaseSettings):
             raise ValueError("DATABASE_URL must start with postgresql+asyncpg://")
         if not self.redis_url.get_secret_value().startswith(("redis://", "rediss://")):
             raise ValueError("REDIS_URL must start with redis:// or rediss://")
+        if self.jwt_secret is not None:
+            secret = self.jwt_secret.get_secret_value()
+            if len(secret) < 32:
+                raise ValueError("JWT_SECRET must be at least 32 characters")
+            if secret.startswith("change-me"):
+                raise ValueError("JWT_SECRET is still the placeholder from .env.example")
         if (
             self.agent_enrollment_key is not None
             and not self.agent_enrollment_key.get_secret_value()

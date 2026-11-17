@@ -3,13 +3,16 @@
 from datetime import UTC, datetime
 from typing import Annotated
 
-from fastapi import Depends, Header
+from fastapi import Cookie, Depends, Header, Request
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from coordinator import auth
 from coordinator.api.errors import ApiError
-from coordinator.db.models import Worker
+from coordinator.db.models import Role, User, UserRole, Worker
 from coordinator.db.repo import workers
 from coordinator.db.session import get_session
+from coordinator.domain.auth import AuthUser
 from coordinator.security import hash_token, token_matches, worker_id_from_token
 
 # Одна сессия и одна транзакция на запрос: коммит при успехе, откат при исключении
@@ -78,3 +81,41 @@ async def current_worker(
 
 
 CurrentWorker = Annotated[Worker, Depends(current_worker)]
+
+
+async def load_user(session: AsyncSession, user_id: int) -> AuthUser | None:
+    """Активный пользователь и его роли из базы (права проверяются по базе, не по токену)."""
+    user = await session.get(User, user_id)
+    if user is None or not user.is_active:
+        return None
+    roles = await session.scalars(
+        select(Role.name)
+        .join(UserRole, UserRole.role_id == Role.id)
+        .where(UserRole.user_id == user_id)
+    )
+    return AuthUser(id=user.id, username=user.username, roles=frozenset(roles))
+
+
+async def current_user(
+    request: Request,
+    session: SessionDep,
+    access_token: Annotated[str | None, Cookie()] = None,
+) -> AuthUser:
+    """Пользователь запроса по cookie входа. Нет cookie, чужой токен, просрочка и отключённый
+    пользователь дают один и тот же 401."""
+    settings = request.app.state.settings
+    if settings.jwt_secret is None:
+        raise ApiError(503, "auth_disabled", "login is not configured")
+    if access_token is None:
+        raise ApiError(401, "not_authenticated", "login required")
+    try:
+        claims = auth.read_token(settings, access_token)
+    except auth.TokenError as exc:
+        raise ApiError(401, "not_authenticated", "login required") from exc
+    user = await load_user(session, claims.user_id)
+    if user is None:
+        raise ApiError(401, "not_authenticated", "login required")
+    return user
+
+
+CurrentUser = Annotated[AuthUser, Depends(current_user)]

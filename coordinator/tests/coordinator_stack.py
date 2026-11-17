@@ -99,6 +99,7 @@ async def session(migrated: Stack) -> AsyncIterator[AsyncSession]:
 
 
 ENROLLMENT_KEY = "test-enrollment-key"
+JWT_SECRET = "test-only-jwt-secret-0123456789abcdef0123456789"
 
 
 @dataclass
@@ -117,6 +118,8 @@ async def api(migrated: Stack) -> AsyncIterator[Api]:
         database_url=migrated.database_url,  # type: ignore[arg-type]
         redis_url=migrated.redis_url,  # type: ignore[arg-type]
         agent_enrollment_key=ENROLLMENT_KEY,  # type: ignore[arg-type]
+        jwt_secret=JWT_SECRET,  # type: ignore[arg-type]
+        cookie_secure=False,  # тестовый клиент ходит по http
         reaper_enabled=False,  # тесты сами задают аренды и сроки: фоновая уборка им бы мешала
         producer_enabled=False,  # и фоновое создание блоков тоже
         aggregator_enabled=False,  # цифры в тестах считаются по требованию

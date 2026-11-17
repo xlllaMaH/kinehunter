@@ -71,6 +71,9 @@ services:
       DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
       REDIS_URL: redis://redis:6379/0
       AGENT_ENROLLMENT_KEY: ${AGENT_ENROLLMENT_KEY:?задай AGENT_ENROLLMENT_KEY в .env}
+      # Ключ подписи входа пользователей (JWT), не короче 32 символов. Без него вход выключен.
+      JWT_SECRET: ${JWT_SECRET:?задай JWT_SECRET в .env (не короче 32 символов)}
+      COOKIE_SECURE: ${COOKIE_SECURE:-true}
       # Агенту с меньшим свободным местом блоки не выдаются. На учебном стенде у worker-03 всего
       # 500 МБ (tmpfs), поэтому порог 100 МБ; для настоящего сайта в .env ставь около 5000.
       MIN_FREE_SPACE_MB: ${MIN_FREE_SPACE_MB:-100}

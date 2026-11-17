@@ -157,3 +157,14 @@ class JobWorkerRequest(ApiModel):
 class RotateTokenOut(ApiModel):
     rotated: bool = True
     grace_s: float  # сколько ещё действует прежний токен
+
+
+class LoginRequest(ApiModel):
+    username: Annotated[str, Field(min_length=1, max_length=100)]
+    password: Annotated[str, Field(min_length=1, max_length=1024, repr=False)]
+
+
+class UserOut(ApiModel):
+    id: int
+    username: str
+    roles: list[str]

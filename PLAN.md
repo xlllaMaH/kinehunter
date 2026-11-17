@@ -538,7 +538,7 @@ SIGTERM: перестать брать новое, отправить после
 
 **Доступ и безопасность**
 
-- [ ] **6.18** Пользователи: argon2, `POST /api/auth/login`, JWT в httpOnly cookie
+- [x] **6.18** Пользователи: argon2, `POST /api/auth/login`, JWT в httpOnly cookie
 - [ ] **6.19** CSRF-токен на изменяющих запросах
 - [ ] **6.20** `require_role('operator')` на эндпоинтах
 - [ ] **6.21** `audit_log` всех действий пользователей
