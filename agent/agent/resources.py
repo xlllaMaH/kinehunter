@@ -8,8 +8,10 @@
 
 import asyncio
 import logging
+import os
 import time
 from collections.abc import Callable
+from dataclasses import dataclass
 from pathlib import Path
 
 import psutil
@@ -47,6 +49,43 @@ def read_cgroup_memory(
     return (used, limit) if limit > 0 and used >= 0 else None
 
 
+@dataclass(frozen=True)
+class DiskUsage:
+    total: int
+    used: int
+    free: int
+
+
+def directory_size(path: Path) -> int:
+    """Сколько байт занимают файлы каталога (вместе с вложенными). Исчезнувший во время обхода
+    файл (например, .part, переименованный в готовый) просто не считается."""
+    total = 0
+    for root, _dirs, files in os.walk(path, onerror=lambda _e: None):
+        for name in files:
+            try:
+                total += os.lstat(os.path.join(root, name)).st_size
+            except OSError:
+                continue
+    return total
+
+
+def disk_usage(storage_path: Path, limit_bytes: int = 0) -> DiskUsage | None:
+    """Диск хранилища с учётом лимита агента (STORAGE_LIMIT_MB).
+
+    Без лимита, а также когда лимит не меньше самого диска, это сам диск. С лимитом агент считает
+    своим диском `limit` байт: занято столько, сколько весят файлы в хранилище, свободно `limit`
+    минус занятое, но не больше, чем есть на настоящем диске. От этой цифры работают порог места,
+    решение координатора о блоках и полоски на странице агентов. None, если диск не удалось
+    измерить."""
+    real = _safe(lambda: psutil.disk_usage(str(_existing_parent(storage_path))))
+    if real is None:
+        return None
+    if limit_bytes <= 0 or limit_bytes >= real.total:
+        return DiskUsage(real.total, real.used, real.free)
+    used = min(limit_bytes, directory_size(storage_path))
+    return DiskUsage(limit_bytes, used, min(real.free, limit_bytes - used))
+
+
 def _existing_parent(path: Path) -> Path:
     """Ближайший существующий каталог: диск считается и до того, как хранилище создано."""
     current = path
@@ -65,8 +104,9 @@ def _open_files() -> int | None:
 
 
 class ResourceCollector:
-    def __init__(self, storage_path: Path) -> None:
+    def __init__(self, storage_path: Path, storage_limit_bytes: int = 0) -> None:
         self._storage_path = storage_path
+        self._storage_limit = storage_limit_bytes
         self._process = psutil.Process()
         self._started = self._process.create_time()
         self.prime()
@@ -78,7 +118,7 @@ class ResourceCollector:
     def snapshot(self) -> ResourceSnapshot:
         memory = _safe(psutil.virtual_memory)
         swap = _safe(psutil.swap_memory)
-        disk = _safe(lambda: psutil.disk_usage(str(_existing_parent(self._storage_path))))
+        disk = disk_usage(self._storage_path, self._storage_limit)
         net = _safe(psutil.net_io_counters)
         disk_io = _safe(psutil.disk_io_counters)
         load = _safe(psutil.getloadavg)
@@ -118,16 +158,19 @@ class DiskGuard:
     удалось, считаем, что его хватает: сбой метрики не должен останавливать работу.
     """
 
-    def __init__(self, storage_path: Path, min_free_bytes: int) -> None:
+    def __init__(
+        self, storage_path: Path, min_free_bytes: int, storage_limit_bytes: int = 0
+    ) -> None:
         self._storage_path = storage_path
         self._min_free = min_free_bytes
+        self._storage_limit = storage_limit_bytes
 
     @property
     def min_free_bytes(self) -> int:
         return self._min_free
 
     def free_bytes(self) -> int | None:
-        usage = _safe(lambda: psutil.disk_usage(str(_existing_parent(self._storage_path))))
+        usage = disk_usage(self._storage_path, self._storage_limit)
         return None if usage is None else usage.free
 
     def is_low(self) -> bool:

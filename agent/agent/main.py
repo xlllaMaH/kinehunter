@@ -108,8 +108,11 @@ async def serve(
     )
     try:
         client = CoordinatorClient(http, enrollment_key=settings.enrollment_key.get_secret_value())
-        collector = ResourceCollector(settings.storage_path)
-        disk_guard = DiskGuard(settings.storage_path, settings.min_free_space_mb * 1024 * 1024)
+        limit_bytes = settings.storage_limit_mb * 1024 * 1024
+        collector = ResourceCollector(settings.storage_path, limit_bytes)
+        disk_guard = DiskGuard(
+            settings.storage_path, settings.min_free_space_mb * 1024 * 1024, limit_bytes
+        )
         registered = await until_stopped(
             register(client, settings, stop, resources=collector.snapshot_async), stop
         )

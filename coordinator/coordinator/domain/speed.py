@@ -18,8 +18,13 @@ def rate(delta: float, seconds: float) -> float:
     return max(0.0, delta) / seconds
 
 
+# Скорость в сглаживании после остановки не падает до нуля, а затухает (1e-45 и меньше). Деление на
+# такое число даёт ETA в 10^50 секунд: ниже этого порога (id в секунду) считаем, что задание стоит.
+MIN_SPEED_FOR_ETA = 0.001
+
+
 def eta_seconds(remaining: int | None, speed: float) -> int | None:
-    """Сколько секунд осталось. None: диапазон бесконечный или скорость нулевая."""
-    if remaining is None or speed <= 0:
+    """Сколько секунд осталось. None: диапазон бесконечный или задание практически стоит."""
+    if remaining is None or speed < MIN_SPEED_FOR_ETA:
         return None
     return int(remaining / speed)

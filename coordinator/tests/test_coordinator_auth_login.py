@@ -7,7 +7,7 @@ import jwt
 import pytest
 from coordinator.config import Settings
 from coordinator.db.session import create_engine
-from coordinator_stack import JWT_SECRET, PASSWORD, Api, anonymous, make_user
+from coordinator_stack import JWT_SECRET, PASSWORD, Api, anonymous, make_user, sign_in
 from sqlalchemy import text
 
 from coordinator import auth
@@ -131,6 +131,115 @@ async def test_logout_clears_the_cookie(api: Api) -> None:
     assert (await api.client.get("/api/auth/me")).status_code == 401
 
 
+def _claims(response: httpx.Response) -> dict[str, object]:
+    """Содержимое токена, который сервер выдал в этом ответе."""
+    return jwt.decode(response.cookies["access_token"], JWT_SECRET, algorithms=["HS256"])
+
+
+def _put_token(api: Api, token: str) -> None:
+    """Подменяет cookie входа (на «логине» оно уже стоит, и второе с тем же именем конфликтует)."""
+    api.client.cookies.delete("access_token")
+    api.client.cookies.set("access_token", token)
+
+
+async def _refresh(api: Api) -> httpx.Response:
+    return await api.client.post(
+        "/api/auth/refresh", headers={"X-CSRF-Token": api.client.cookies["csrf_token"]}
+    )
+
+
+async def test_refresh_extends_the_session_and_keeps_the_login_time_and_csrf(api: Api) -> None:
+    await make_user(api, "login-refresh")
+    first = await login(api, "login-refresh")
+    before = _claims(first)
+    # состарим сессию: токен выдан 20 минут назад, но вход был тогда же
+    old = auth.create_token(
+        api.app.state.settings,
+        int(before["sub"]),  # type: ignore[arg-type]
+        csrf=str(before["csrf"]),
+        now=time.time() - 1200,
+    )
+    _put_token(api, old)
+    response = await _refresh(api)
+    assert response.status_code == 200, response.text
+    assert response.json()["csrf_token"] == first.json()["csrf_token"]
+    after, previous = _claims(response), jwt.decode(old, JWT_SECRET, algorithms=["HS256"])
+    assert after["auth_time"] == previous["auth_time"]
+    assert int(after["exp"]) > int(previous["exp"])  # type: ignore[arg-type]
+    assert (await api.client.get("/api/auth/me")).status_code == 200
+
+
+async def test_refresh_never_goes_past_the_session_ceiling(api: Api) -> None:
+    user_id = await make_user(api, "login-ceiling")
+    await login(api, "login-ceiling")
+    settings = api.app.state.settings
+    now = int(time.time())
+    # до потолка осталось 100 секунд: продление разрешено, но токен короче обычного
+    started = now - settings.jwt_max_session_s + 100
+    token = auth.create_token(
+        settings, user_id, csrf=api.client.cookies["csrf_token"], now=now, auth_time=started
+    )
+    _put_token(api, token)
+    refreshed = await _refresh(api)
+    assert refreshed.status_code == 200
+    assert int(_claims(refreshed)["exp"]) <= started + settings.jwt_max_session_s  # type: ignore[arg-type]
+    # потолок прошёл, токен ещё живой (подписан вручную): продлить нельзя
+    expired_session = jwt.encode(
+        {
+            "sub": str(user_id),
+            "iat": now - 60,
+            "auth_time": now - settings.jwt_max_session_s - 5,
+            "exp": now + 600,
+            "csrf": api.client.cookies["csrf_token"],
+        },
+        JWT_SECRET,
+        algorithm="HS256",
+    )
+    _put_token(api, expired_session)
+    response = await _refresh(api)
+    assert response.status_code == 401
+    assert response.json()["code"] == "session_expired"
+
+
+async def test_refresh_needs_a_live_session_and_csrf(api: Api) -> None:
+    await make_user(api, "login-refresh-guard")
+    assert (
+        await api.client.post("/api/auth/refresh", headers={"X-CSRF-Token": "x"})
+    ).status_code == 401
+    await login(api, "login-refresh-guard")
+    assert (await api.client.post("/api/auth/refresh")).status_code == 403  # без CSRF
+
+
+async def test_a_token_from_before_refresh_existed_still_works_and_refreshes(api: Api) -> None:
+    user_id = await make_user(api, "login-legacy")
+    await login(api, "login-legacy")
+    now = int(time.time())
+    legacy = jwt.encode(
+        {
+            "sub": str(user_id),
+            "iat": now,
+            "exp": now + 600,
+            "csrf": api.client.cookies["csrf_token"],
+        },
+        JWT_SECRET,
+        algorithm="HS256",
+    )
+    _put_token(api, legacy)
+    assert (await api.client.get("/api/auth/me")).status_code == 200
+    refreshed = await _refresh(api)
+    assert refreshed.status_code == 200
+    assert _claims(refreshed)["auth_time"] == now
+
+
+async def test_refresh_is_not_written_to_the_audit(api: Api) -> None:
+    await make_user(api, "login-refresh-audit")
+    await login(api, "login-refresh-audit")
+    assert (await _refresh(api)).status_code == 200
+    await sign_in(api, "login-refresh-admin", ("admin",))
+    rows = (await api.client.get("/api/audit", params={"limit": 200})).json()["items"]
+    assert not any("refresh" in row["action"] for row in rows)
+
+
 async def test_without_a_secret_the_login_is_disabled(api: Api) -> None:
     api.app.state.settings.jwt_secret = None
     assert (await login(api, "whoever")).status_code == 503
@@ -144,6 +253,8 @@ def test_the_secret_must_be_long_and_not_the_placeholder() -> None:
     with pytest.raises(ValueError, match="placeholder"):
         Settings(**base, jwt_secret="change-me-" + "x" * 40)  # type: ignore[arg-type]
     assert Settings(**base, jwt_secret=JWT_SECRET).jwt_secret is not None  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="JWT_MAX_SESSION_S"):
+        Settings(**base, jwt_secret=JWT_SECRET, jwt_ttl_s=3600, jwt_max_session_s=60)  # type: ignore[arg-type]
 
 
 def test_a_password_hash_is_argon2id_and_verifies() -> None:
