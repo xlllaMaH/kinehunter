@@ -1,7 +1,7 @@
 SHELL := bash
 .DEFAULT_GOAL := help
 
-.PHONY: help install up down logs lint fmt test migrate seed e2e e2e2 stop-worker-02 start-worker-02 threads
+.PHONY: help install up down logs lint fmt test migrate seed e2e e2e2 stop-worker-02 start-worker-02
 
 help: ## Показать список команд
 	@grep -E '^[a-z0-9-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  make %-16s %s\n", $$1, $$2}'
@@ -52,8 +52,6 @@ start-worker-02: .env ## Вернуть worker-02 после отказа (да�
 	docker compose up -d --wait worker-02
 
 
-threads: .env ## Сменить потоки агента (временно): make threads ARGS="worker-02 8"
-	set -a && . ./.env && set +a && cd coordinator && uv run python ../scripts/set_threads.py $(ARGS)
 
 e2e2: .env ## Приёмка MVP-2 на стенде (5.26-5.31, минуты): make e2e2 ARGS="kill-agent storm"
 	set -a && . ./.env && set +a && cd coordinator && uv run python ../scripts/e2e_mvp2.py $(ARGS)

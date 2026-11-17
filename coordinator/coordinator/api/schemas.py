@@ -5,7 +5,7 @@ from typing import Annotated, Any
 
 from pydantic import BaseModel, ConfigDict, Field
 from shared.protocol import MAX_THREADS, CleanLine
-from shared.statuses import ItemStatus, JobStatus
+from shared.statuses import ItemStatus, JobStatus, WorkerStatus
 
 from coordinator.domain.enums import EventLevel, OperationResult
 from coordinator.domain.limits import JobLimits
@@ -130,3 +130,20 @@ class EventPage(ApiModel):
     total: int
     limit: int
     offset: int
+
+
+class WorkerOut(ApiModel):
+    id: int
+    name: str
+    version: str | None
+    status: WorkerStatus
+    last_heartbeat: datetime | None
+    threads: int
+    disk_free: int | None
+    # снимок из последнего heartbeat (ресурсы, загрузки); None, если Redis его уже забыл
+    live: dict[str, Any] | None
+
+
+class WorkerPatchRequest(ApiModel):
+    threads: int | None = Field(default=None, gt=0, le=MAX_THREADS)
+    enabled: bool | None = None  # false: отключить агента, true: вернуть
