@@ -87,6 +87,8 @@ services:
       AGENT_ENROLLMENT_KEY: ${AGENT_ENROLLMENT_KEY:?задай AGENT_ENROLLMENT_KEY в .env}
       # Ключ подписи входа пользователей (JWT), не короче 32 символов. Без него вход выключен.
       JWT_SECRET: ${JWT_SECRET:?задай JWT_SECRET в .env (не короче 32 символов)}
+      # Ключ шифрования доступа к серверам (этап 9, страница «Серверы»). Без него она выключена.
+      CREDENTIALS_KEY: ${CREDENTIALS_KEY:-}
       COOKIE_SECURE: ${COOKIE_SECURE:-true}
       # Агенту с меньшим свободным местом блоки не выдаются. На учебном стенде у worker-03 всего
       # 500 МБ (tmpfs), поэтому порог 100 МБ; для настоящего сайта в .env ставь около 5000.

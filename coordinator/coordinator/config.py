@@ -3,9 +3,11 @@
 from functools import lru_cache
 from typing import Self
 
-from pydantic import Field, SecretStr, model_validator
+from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from shared.config import HARD_MAX_RPS
+
+from coordinator.credentials import validate_key
 
 
 class Settings(BaseSettings):
@@ -46,6 +48,10 @@ class Settings(BaseSettings):
     # Подбор пароля: столько неудач подряд с одного адреса на один логин, и вход закрыт на срок
     login_max_failures: int = Field(default=5, ge=1)
     login_lockout_s: int = Field(default=300, gt=0)
+    # Ключ шифрования доступа к серверам (пароли и SSH-ключи в БД, этап 9). Один ключ Fernet или
+    # несколько через запятую: первым шифруем, всеми расшифровываем (так ключ меняют без простоя).
+    # Без него страница «Серверы» выключена (503). Сменить JWT_SECRET доступ не ломает.
+    credentials_key: SecretStr | None = None
     # Логи: уровень и включение JSON-логов (в тестах выключено, чтобы не трогать их перехват)
     log_level: str = "INFO"
     configure_logs: bool = True
@@ -85,6 +91,12 @@ class Settings(BaseSettings):
     metrics_interval_s: float = Field(default=30.0, gt=0)
     metrics_retention_days: int = Field(default=7, ge=1)
 
+    @field_validator("credentials_key", mode="before")
+    @classmethod
+    def _empty_key_is_unset(cls, value: object) -> object:
+        # пустая строка из compose или .env.example значит «ключа нет», а не «ключ пустой»
+        return None if isinstance(value, str) and not value.strip() else value
+
     @property
     def min_free_bytes(self) -> int:
         return self.min_free_space_mb * 1024 * 1024
@@ -105,6 +117,8 @@ class Settings(BaseSettings):
                 raise ValueError("JWT_SECRET must be at least 32 characters")
             if secret.startswith("change-me"):
                 raise ValueError("JWT_SECRET is still the placeholder from .env.example")
+        if self.credentials_key is not None:
+            validate_key(self.credentials_key.get_secret_value())
         if self.jwt_max_session_s < self.jwt_ttl_s:
             raise ValueError("JWT_MAX_SESSION_S must not be less than JWT_TTL_S")
         if (

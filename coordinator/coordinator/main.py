@@ -34,7 +34,13 @@ from shared import logs
 def secret_values(cfg: Settings) -> list[str]:
     """Секреты из настроек: ни один из них не должен попасть в лог, где бы он ни встретился."""
     values: list[str] = []
-    for secret in (cfg.database_url, cfg.redis_url, cfg.agent_enrollment_key, cfg.jwt_secret):
+    for secret in (
+        cfg.database_url,
+        cfg.redis_url,
+        cfg.agent_enrollment_key,
+        cfg.jwt_secret,
+        cfg.credentials_key,
+    ):
         if secret is not None:
             values.append(secret.get_secret_value())
     # пароль из адреса подключения отдельно: в лог он может попасть без остального адреса
