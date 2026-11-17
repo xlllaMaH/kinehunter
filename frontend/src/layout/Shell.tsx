@@ -16,6 +16,7 @@ import { NavLink as RouterLink, Route, Routes } from "react-router-dom";
 import { useAuth } from "../auth/AuthContext";
 import { ROLE_LABELS } from "../auth/roles";
 import { NAV_ITEMS } from "../nav";
+import { DashboardPage } from "../pages/DashboardPage";
 import { Placeholder } from "../pages/Placeholder";
 import { LiveBadge } from "../stream/LiveBadge";
 
@@ -90,9 +91,12 @@ export function Shell() {
 
       <AppShell.Main>
         <Routes>
-          {items.map((item) => (
-            <Route key={item.path} path={item.path} element={<Placeholder title={item.label} />} />
-          ))}
+          <Route path="/" element={<DashboardPage />} />
+          {items
+            .filter((item) => item.path !== "/")
+            .map((item) => (
+              <Route key={item.path} path={item.path} element={<Placeholder title={item.label} />} />
+            ))}
           <Route path="*" element={<Text>Страница не найдена</Text>} />
         </Routes>
       </AppShell.Main>
