@@ -36,6 +36,12 @@ ACTIONS: dict[tuple[str, str], str] = {
     ("GET", "/api/jobs/{job_id}/items"): "job.export",
     ("PATCH", "/api/workers/{worker_id}"): "worker.update",
     ("POST", "/api/workers/{worker_id}/rotate-token"): "worker.rotate_token",
+    ("POST", "/api/servers"): "server.create",
+    ("PATCH", "/api/servers/{server_id}"): "server.update",
+    ("DELETE", "/api/servers/{server_id}"): "server.delete",
+    ("POST", "/api/servers/{server_id}/check"): "server.check",
+    ("POST", "/api/servers/{server_id}/trust-host-key"): "server.trust_host_key",
+    ("POST", "/api/servers/{server_id}/deploy"): "server.deploy",
 }
 
 # Маршруты агентов в аудит пользователей не входят
@@ -97,7 +103,7 @@ def build_entry(request: Request, template: str, status_code: int) -> AuditLog:
     action = ACTIONS.get((request.method, template), f"{request.method.lower()} {template}")
     params = request.path_params
     target_type = target_id = None
-    for key, kind in (("job_id", "job"), ("worker_id", "worker")):
+    for key, kind in (("job_id", "job"), ("worker_id", "worker"), ("server_id", "server")):
         if key in params:
             target_type, target_id = kind, str(params[key])
             break

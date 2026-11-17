@@ -89,6 +89,9 @@ services:
       JWT_SECRET: ${JWT_SECRET:?задай JWT_SECRET в .env (не короче 32 символов)}
       # Ключ шифрования доступа к серверам (этап 9, страница «Серверы»). Без него она выключена.
       CREDENTIALS_KEY: ${CREDENTIALS_KEY:-}
+      # Деплой агентов по SSH: по какому адресу агент на сервере достаёт координатора и чьему
+      # сертификату верит (тот же самоподписанный, что у proxy)
+      AGENT_COORDINATOR_URL: ${AGENT_COORDINATOR_URL:-https://proxy:8443}
       COOKIE_SECURE: ${COOKIE_SECURE:-true}
       # Агенту с меньшим свободным местом блоки не выдаются. На учебном стенде у worker-03 всего
       # 500 МБ (tmpfs), поэтому порог 100 МБ; для настоящего сайта в .env ставь около 5000.
@@ -100,6 +103,8 @@ services:
         condition: service_healthy
       migrate:
         condition: service_completed_successfully
+    volumes:
+      - ./deploy/certs/server.crt:/certs/agent-ca.crt:ro
     expose:
       - "8000"  # наружу только через proxy (HTTPS)
     healthcheck:

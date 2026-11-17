@@ -1,6 +1,7 @@
 """Настройки координатора из переменных окружения. Секреты в коде не хранятся."""
 
 from functools import lru_cache
+from pathlib import Path
 from typing import Self
 
 from pydantic import Field, SecretStr, field_validator, model_validator
@@ -52,6 +53,13 @@ class Settings(BaseSettings):
     # несколько через запятую: первым шифруем, всеми расшифровываем (так ключ меняют без простоя).
     # Без него страница «Серверы» выключена (503). Сменить JWT_SECRET доступ не ломает.
     credentials_key: SecretStr | None = None
+    # Деплой агентов по SSH (этап 9): адрес координатора, который получит агент на сервере (его
+    # должно быть видно оттуда), сертификат, которому агент будет верить, и каталог с артефактом
+    agent_coordinator_url: str = "https://proxy:8443"
+    agent_ca_file: Path | None = Path("/certs/agent-ca.crt")
+    agent_dist_dir: Path = Path("/app/agent-dist")
+    # Сколько ждать, пока развёрнутый агент зарегистрируется и пришлёт heartbeat
+    deploy_register_timeout_s: float = Field(default=90.0, gt=0)
     # Логи: уровень и включение JSON-логов (в тестах выключено, чтобы не трогать их перехват)
     log_level: str = "INFO"
     configure_logs: bool = True

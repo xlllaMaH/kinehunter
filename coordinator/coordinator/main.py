@@ -1,6 +1,7 @@
 """Приложение FastAPI: lifespan держит подключения к Postgres и Redis и фоновые задачи."""
 
 import asyncio
+import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager, suppress
 from urllib.parse import urlsplit
@@ -14,6 +15,7 @@ from coordinator.api import (
     health,
     jobs,
     metrics,
+    servers,
     stream,
     worker_admin,
     workers,
@@ -28,7 +30,10 @@ from coordinator.config import Settings, get_settings
 from coordinator.db.session import create_engine, create_session_factory
 from coordinator.prom import http_metrics_middleware
 from coordinator.redis import create_redis
+from coordinator.services.servers import fail_interrupted_deploys
 from shared import logs
+
+logger = logging.getLogger("coordinator.main")
 
 
 def secret_values(cfg: Settings) -> list[str]:
@@ -65,8 +70,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         app.state.session_factory = create_session_factory(engine)
         app.state.redis = redis
         app.state.settings = cfg
+        app.state.deploy_tasks = set()
         stop = asyncio.Event()
         factory = app.state.session_factory
+        try:
+            await fail_interrupted_deploys(factory)
+        except Exception as exc:  # БД ещё недоступна или не мигрирована: запуск от этого не зависит
+            logger.warning("cannot mark interrupted deploys: %s", type(exc).__name__)
         background = []
         if cfg.reaper_enabled:
             background.append(asyncio.create_task(reaper_loop(factory, cfg, stop)))
@@ -82,6 +92,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             yield
         finally:
             stop.set()
+            for deploy in list(app.state.deploy_tasks):
+                deploy.cancel()
+            for deploy in list(app.state.deploy_tasks):
+                with suppress(asyncio.CancelledError):
+                    await deploy
             for task in background:
                 with suppress(asyncio.CancelledError):
                     await task
@@ -97,6 +112,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     application.include_router(audit.router)
     application.include_router(auth.router)
     application.include_router(jobs.router)
+    application.include_router(servers.router)
     application.include_router(stream.router)
     application.include_router(worker_admin.router)
     application.include_router(workers.router)
