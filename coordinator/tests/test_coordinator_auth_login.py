@@ -7,45 +7,17 @@ import jwt
 import pytest
 from coordinator.config import Settings
 from coordinator.db.session import create_engine
-from coordinator_stack import JWT_SECRET, Api
+from coordinator_stack import JWT_SECRET, PASSWORD, Api, anonymous, make_user
 from sqlalchemy import text
 
 from coordinator import auth
 
 pytestmark = pytest.mark.integration
 
-PASSWORD = "correct horse battery"
 
-
-async def make_user(
-    api: Api, username: str, roles: tuple[str, ...] = ("viewer",), *, active: bool = True
-) -> int:
-    engine = create_engine(api.stack.database_url)
-    try:
-        async with engine.begin() as conn:
-            for role in ("viewer", "operator", "admin"):
-                await conn.execute(
-                    text("INSERT INTO roles (name) VALUES (:r) ON CONFLICT DO NOTHING"),
-                    {"r": role},
-                )
-            user_id = await conn.scalar(
-                text(
-                    "INSERT INTO users (username, password_hash, is_active) "
-                    "VALUES (:u, :h, :a) RETURNING id"
-                ),
-                {"u": username, "h": auth.hash_password(PASSWORD), "a": active},
-            )
-            for role in roles:
-                await conn.execute(
-                    text(
-                        "INSERT INTO user_roles (user_id, role_id) "
-                        "SELECT :u, id FROM roles WHERE name = :r"
-                    ),
-                    {"u": user_id, "r": role},
-                )
-            return int(user_id)  # type: ignore[arg-type]
-    finally:
-        await engine.dispose()
+@pytest.fixture(autouse=True)
+def _signed_out(api: Api) -> None:
+    anonymous(api)  # эти тесты проверяют вход с нуля
 
 
 async def login(api: Api, username: str, password: str = PASSWORD) -> httpx.Response:

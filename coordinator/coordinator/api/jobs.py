@@ -12,7 +12,7 @@ from shared.statuses import ItemStatus, JobStatus
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from coordinator.api.deps import SessionDep
+from coordinator.api.deps import RequireOperator, RequireViewer, SessionDep
 from coordinator.api.errors import ApiError
 from coordinator.api.schemas import (
     EventOut,
@@ -89,7 +89,12 @@ async def job_detail(session: AsyncSession, job: Job) -> JobDetail:
     return (await job_details(session, [job]))[0]
 
 
-@router.post("", response_model=JobDetail, status_code=status.HTTP_201_CREATED)
+@router.post(
+    "",
+    dependencies=[RequireOperator],
+    response_model=JobDetail,
+    status_code=status.HTTP_201_CREATED,
+)
 async def create_job(body: JobCreateRequest, session: SessionDep) -> JobDetail:
     """Создаёт задание и его первые блоки; с `autostart` задание сразу выполняется.
 
@@ -113,7 +118,7 @@ async def create_job(body: JobCreateRequest, session: SessionDep) -> JobDetail:
     return await job_detail(session, job)
 
 
-@router.get("", response_model=JobPage)
+@router.get("", dependencies=[RequireViewer], response_model=JobPage)
 async def list_jobs(
     session: SessionDep,
     status_filter: Annotated[JobStatus | None, Query(alias="status")] = None,
@@ -131,7 +136,7 @@ async def list_jobs(
     return JobPage(items=await job_details(session, rows), total=total, limit=limit, offset=offset)
 
 
-@router.get("/{job_id}", response_model=JobDetail)
+@router.get("/{job_id}", dependencies=[RequireViewer], response_model=JobDetail)
 async def get_job(job_id: int, session: SessionDep) -> JobDetail:
     job = await session.get(Job, job_id)
     if job is None:
@@ -139,7 +144,7 @@ async def get_job(job_id: int, session: SessionDep) -> JobDetail:
     return await job_detail(session, job)
 
 
-@router.patch("/{job_id}", response_model=JobDetail)
+@router.patch("/{job_id}", dependencies=[RequireOperator], response_model=JobDetail)
 async def patch_job(job_id: int, body: JobPatchRequest, session: SessionDep) -> JobDetail:
     """Меняет лимиты (RPS, потоки, стоп-условия) и название на ходу.
 
@@ -173,25 +178,25 @@ async def _run_action(
     return await job_detail(session, job)
 
 
-@router.post("/{job_id}/start", response_model=JobDetail)
+@router.post("/{job_id}/start", dependencies=[RequireOperator], response_model=JobDetail)
 async def start_job(job_id: int, session: SessionDep) -> JobDetail:
     """Запускает созданное задание: оно становится running, агенты начинают брать блоки."""
     return await _run_action(session, job_id, jobs_service.start_job)
 
 
-@router.post("/{job_id}/resume", response_model=JobDetail)
+@router.post("/{job_id}/resume", dependencies=[RequireOperator], response_model=JobDetail)
 async def resume_job(job_id: int, session: SessionDep) -> JobDetail:
     """Возобновляет приостановленное или остановленное задание с сохранённого места."""
     return await _run_action(session, job_id, jobs_service.resume_job)
 
 
-@router.post("/{job_id}/pause", response_model=JobDetail)
+@router.post("/{job_id}/pause", dependencies=[RequireOperator], response_model=JobDetail)
 async def pause_job(job_id: int, session: SessionDep) -> JobDetail:
     """Мягкая пауза: новые блоки не выдаются, идущие агенты дорабатывают."""
     return await _run_action(session, job_id, jobs_service.pause_job)
 
 
-@router.post("/{job_id}/stop", response_model=JobDetail)
+@router.post("/{job_id}/stop", dependencies=[RequireOperator], response_model=JobDetail)
 async def stop_job(job_id: int, session: SessionDep) -> JobDetail:
     """Жёсткая остановка: агенты бросают блоки по команде cancel, место сохраняется (next_id)."""
     return await _run_action(session, job_id, jobs_service.stop_job)
@@ -232,7 +237,7 @@ async def _csv_stream(
         after = int(rows[-1]["external_id"])  # type: ignore[call-overload]
 
 
-@router.get("/{job_id}/items", response_model=ItemPage)
+@router.get("/{job_id}/items", dependencies=[RequireViewer], response_model=ItemPage)
 async def list_items(
     job_id: int,
     request: Request,
@@ -267,7 +272,7 @@ async def list_items(
     )
 
 
-@router.post("/{job_id}/items/retry", response_model=RetryOut)
+@router.post("/{job_id}/items/retry", dependencies=[RequireOperator], response_model=RetryOut)
 async def retry_failed_items(job_id: int, session: SessionDep) -> RetryOut:
     """Повторяет ошибочные элементы: они проверяются заново (недоступно завершённому заданию)."""
     try:
@@ -284,7 +289,7 @@ async def retry_failed_items(job_id: int, session: SessionDep) -> RetryOut:
     )
 
 
-@router.get("/{job_id}/events", response_model=EventPage)
+@router.get("/{job_id}/events", dependencies=[RequireViewer], response_model=EventPage)
 async def list_events(
     job_id: int,
     session: SessionDep,
@@ -322,7 +327,9 @@ async def list_events(
     )
 
 
-@router.post("/{job_id}/workers/{worker_id}", response_model=JobDetail)
+@router.post(
+    "/{job_id}/workers/{worker_id}", dependencies=[RequireOperator], response_model=JobDetail
+)
 async def assign_worker(
     job_id: int, worker_id: int, session: SessionDep, body: JobWorkerRequest | None = None
 ) -> JobDetail:
@@ -345,7 +352,9 @@ async def assign_worker(
     return await job_detail(session, job)
 
 
-@router.delete("/{job_id}/workers/{worker_id}", response_model=JobDetail)
+@router.delete(
+    "/{job_id}/workers/{worker_id}", dependencies=[RequireOperator], response_model=JobDetail
+)
 async def unassign_worker(job_id: int, worker_id: int, session: SessionDep) -> JobDetail:
     """Снимает агента с задания на ходу: его блок этого задания он бросит по команде cancel."""
     try:

@@ -1,12 +1,17 @@
 """CSRF: двойная отправка токена на изменяющих запросах (6.19)."""
 
 import pytest
-from coordinator_stack import Api
-from test_coordinator_auth_login import PASSWORD, login, make_user
+from coordinator_stack import PASSWORD, Api, anonymous, make_user
+from test_coordinator_auth_login import login
 
 from coordinator import auth
 
 pytestmark = pytest.mark.integration
+
+
+@pytest.fixture(autouse=True)
+def _signed_out(api: Api) -> None:
+    anonymous(api)
 
 
 async def logged_in(api: Api, name: str) -> str:

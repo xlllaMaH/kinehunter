@@ -3,7 +3,7 @@
 from fastapi import APIRouter, Request
 from sqlalchemy import select
 
-from coordinator.api.deps import SessionDep
+from coordinator.api.deps import RequireAdmin, RequireOperator, RequireViewer, SessionDep
 from coordinator.api.errors import ApiError
 from coordinator.api.schemas import RotateTokenOut, WorkerOut, WorkerPatchRequest
 from coordinator.config import Settings
@@ -35,14 +35,14 @@ async def _out(request: Request, worker: Worker) -> WorkerOut:
     )
 
 
-@router.get("", response_model=list[WorkerOut])
+@router.get("", dependencies=[RequireViewer], response_model=list[WorkerOut])
 async def list_workers(request: Request, session: SessionDep) -> list[WorkerOut]:
     """Все агенты со статусом, потоками и снимком ресурсов из последнего heartbeat."""
     rows = (await session.scalars(select(Worker).order_by(Worker.name))).all()
     return [await _out(request, w) for w in rows]
 
 
-@router.patch("/{worker_id}", response_model=WorkerOut)
+@router.patch("/{worker_id}", dependencies=[RequireOperator], response_model=WorkerOut)
 async def patch_worker(
     worker_id: int, body: WorkerPatchRequest, request: Request, session: SessionDep
 ) -> WorkerOut:
@@ -58,7 +58,9 @@ async def patch_worker(
     return await _out(request, worker)
 
 
-@router.post("/{worker_id}/rotate-token", response_model=RotateTokenOut)
+@router.post(
+    "/{worker_id}/rotate-token", dependencies=[RequireAdmin], response_model=RotateTokenOut
+)
 async def rotate_token(worker_id: int, request: Request, session: SessionDep) -> RotateTokenOut:
     """Ротация токена агента: новый токен доходит до агента в ответе на heartbeat.
 

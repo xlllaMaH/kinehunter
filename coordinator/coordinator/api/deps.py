@@ -1,5 +1,6 @@
 """Общие зависимости эндпоинтов: сессия и проверка токена агента."""
 
+from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from typing import Annotated
 
@@ -12,7 +13,8 @@ from coordinator.api.errors import ApiError
 from coordinator.db.models import Role, User, UserRole, Worker
 from coordinator.db.repo import workers
 from coordinator.db.session import get_session
-from coordinator.domain.auth import AuthUser
+from coordinator.domain.auth import AuthUser, has_role
+from coordinator.domain.enums import RoleName
 from coordinator.security import hash_token, secrets_match, token_matches, worker_id_from_token
 
 # Одна сессия и одна транзакция на запрос: коммит при успехе, откат при исключении
@@ -140,3 +142,21 @@ async def current_user(
 
 
 CurrentUser = Annotated[AuthUser, Depends(current_user)]
+
+
+def require_role(required: RoleName) -> Callable[[AuthUser], Awaitable[AuthUser]]:
+    """Зависимость: пользователь вошёл и имеет роль не ниже `required` (admin включает operator,
+    operator включает viewer). Нет входа это 401, мало прав это 403."""
+
+    async def dependency(user: CurrentUser) -> AuthUser:
+        if not has_role(user.roles, required):
+            raise ApiError(403, "forbidden", f"the {required.value} role is required")
+        return user
+
+    return dependency
+
+
+# Для декоратора эндпоинта: @router.post(..., dependencies=[RequireOperator])
+RequireViewer = Depends(require_role(RoleName.VIEWER))
+RequireOperator = Depends(require_role(RoleName.OPERATOR))
+RequireAdmin = Depends(require_role(RoleName.ADMIN))

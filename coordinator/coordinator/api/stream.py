@@ -14,6 +14,7 @@ from fastapi import APIRouter, Request
 from fastapi.responses import StreamingResponse
 from redis.asyncio import Redis
 
+from coordinator.api.deps import RequireViewer
 from coordinator.api.errors import ApiError
 from coordinator.services import aggregate
 
@@ -63,7 +64,7 @@ async def events(
         await pubsub.aclose()
 
 
-@router.get("/stream")
+@router.get("/stream", dependencies=[RequireViewer])
 async def stream(request: Request) -> StreamingResponse:
     """Живые цифры (задания, агенты, скорость, ETA) потоком Server-Sent Events."""
     state = request.app.state
