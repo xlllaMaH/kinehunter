@@ -31,10 +31,12 @@ up-real: .env deploy/certs/server.crt ## Поднять стенд против 
 	docker compose wait migrate
 
 up-obs: .env deploy/certs/server.crt ## Стенд с метриками, логами и дашбордами (профиль observability: Prometheus, Loki, Alloy, Grafana)
+	@grep -qE '^GRAFANA_ADMIN_PASSWORD=.{8,}' .env || { echo 'Добавь в .env строку GRAFANA_ADMIN_PASSWORD=<пароль не короче 8 символов> (вход в Grafana)'; exit 1; }
 	docker compose --profile observability up -d --wait
 	docker compose wait migrate
 
 up-real-obs: .env deploy/certs/server.crt ## То же на настоящем kinescope.io (up-real + профиль observability)
+	@grep -qE '^GRAFANA_ADMIN_PASSWORD=.{8,}' .env || { echo 'Добавь в .env строку GRAFANA_ADMIN_PASSWORD=<пароль не короче 8 символов> (вход в Grafana)'; exit 1; }
 	docker compose -f docker-compose.yml -f docker-compose.real.yml --profile observability up -d --wait
 	docker compose wait migrate
 
