@@ -13,6 +13,7 @@ from fastapi.responses import (
 
 from mock.api.pages import render_page
 from mock.config import Settings, get_settings
+from mock.domain.byte_range import UNSATISFIABLE, parse_byte_range
 from mock.domain.catalog import Entry, Outcome, resolve
 from mock.domain.content import iter_content
 from mock.domain.hls import (
@@ -117,7 +118,9 @@ async def media(key: str, quality: int, settings: SettingsDep) -> Response:
 
 
 @router.get("/{key}/seg/{quality}/{index}.ts")
-async def segment(key: str, quality: int, index: int, settings: SettingsDep) -> Response:
+async def segment(
+    key: str, quality: int, index: int, request: Request, settings: SettingsDep
+) -> Response:
     entry = _hls_entry(key, settings)
     if isinstance(entry, Response):
         return entry
@@ -126,8 +129,21 @@ async def segment(key: str, quality: int, index: int, settings: SettingsDep) -> 
     if chosen is None or bounds is None:
         return PlainTextResponse("not found", status_code=404)
     offset, length = bounds
+    headers = {"Content-Length": str(length), "Accept-Ranges": "bytes"}
+    status = 200
+    wanted = request.headers.get("range")
+    span = parse_byte_range(wanted, length) if wanted else None
+    if span is UNSATISFIABLE:
+        return Response(status_code=416, headers={"Content-Range": f"bytes */{length}"})
+    if span is not None:
+        first, last = span  # type: ignore[misc]
+        offset, status = offset + first, 206
+        headers["Content-Length"] = str(last - first + 1)
+        headers["Content-Range"] = f"bytes {first}-{last}/{length}"
+        length = last - first + 1
     return StreamingResponse(
         iter_content(settings.seed, entry.video_id, chosen.size, offset, length, salt=chosen.salt),
+        status_code=status,
         media_type=SEGMENT_MIME,
-        headers={"Content-Length": str(length)},
+        headers=headers,
     )

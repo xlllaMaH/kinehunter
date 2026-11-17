@@ -6,7 +6,13 @@ import pytest
 from agent.blockproc import BlockOutcome
 from agent.client import CoordinatorError, TransientError, UnauthorizedError
 from agent.heartbeat import AgentState
-from agent.worker import AFTER_BLOCK_PAUSE_S, ERROR_PAUSE_S, PAUSED_POLL_S, work_loop
+from agent.worker import (
+    AFTER_BLOCK_PAUSE_S,
+    ERROR_PAUSE_S,
+    LOW_DISK_POLL_S,
+    PAUSED_POLL_S,
+    work_loop,
+)
 from shared.protocol import ChunkLease, LeaseResponse, OkResponse
 
 
@@ -45,8 +51,9 @@ class FakeClient:
             raise answer
         return answer
 
-    async def fail(self, chunk_id: int, reason: str) -> OkResponse:
+    async def fail(self, chunk_id: int, reason: str, *, cancelled: bool = False) -> OkResponse:
         self.failed.append((chunk_id, reason))
+        self.cancelled_flags = [*getattr(self, "cancelled_flags", []), cancelled]
         return OkResponse()
 
 
@@ -211,3 +218,92 @@ async def test_a_stop_during_a_pause_ends_the_loop() -> None:
     s.pause = stopping_pause  # type: ignore[method-assign]
     await s.run()
     assert s.client.lease_calls == 1
+
+
+# --- мало места на диске (5.22) -------------------------------------------------------------
+
+
+class Disk:
+    """Диск-двойник: по списку отвечает, мало ли места."""
+
+    def __init__(self, *answers: bool) -> None:
+        self.answers = list(answers)
+        self.calls = 0
+
+    async def is_low(self) -> bool:
+        self.calls += 1
+        return self.answers.pop(0) if len(self.answers) > 1 else self.answers[0]
+
+
+async def run_with_disk(s: Setup, disk: Disk) -> None:
+    ctx = SimpleNamespace()
+    await asyncio.wait_for(
+        work_loop(
+            s.client,  # type: ignore[arg-type]
+            ctx,  # type: ignore[arg-type]
+            s.state,
+            s.stop,
+            process=s.process,  # type: ignore[arg-type]
+            pause=s.pause,
+            disk_is_low=disk.is_low,
+        ),
+        timeout=5,
+    )
+
+
+async def test_with_little_space_no_block_is_asked_for() -> None:
+    s = Setup(lease_chunk(1))
+    stop_after = {"n": 0}
+    disk = Disk(True)
+    original = s.pause
+
+    async def counting_pause(stop: asyncio.Event, seconds: float) -> bool:
+        stop_after["n"] += 1
+        if stop_after["n"] >= 3:
+            stop.set()
+        return await original(stop, seconds)
+
+    s.pause = counting_pause  # type: ignore[method-assign]
+    await run_with_disk(s, disk)
+    assert s.client.lease_calls == 0  # к координатору за блоком не ходили
+    assert s.processed == []
+    assert disk.calls >= 3
+    assert all(p == LOW_DISK_POLL_S for p in s.pauses)
+
+
+async def test_when_the_space_is_freed_the_agent_takes_blocks_again() -> None:
+    s = Setup(lease_chunk(1), lease_chunk(2))
+    await run_with_disk(s, Disk(True, True, False))
+    assert s.processed == [1, 2]
+    assert s.pauses[:2] == [LOW_DISK_POLL_S, LOW_DISK_POLL_S]
+
+
+async def test_the_low_space_is_logged_once_per_episode(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    s = Setup(lease_chunk(1))
+    with caplog.at_level("INFO", logger="agent.worker"):
+        await run_with_disk(s, Disk(True, True, True, False))
+    warnings = [r for r in caplog.records if "not enough free disk space" in r.getMessage()]
+    assert len(warnings) == 1
+    assert any("back to normal" in r.getMessage() for r in caplog.records)
+
+
+async def test_a_block_in_work_is_not_interrupted_by_low_space() -> None:
+    """Проверка места стоит перед новым блоком: идущий блок она не трогает."""
+    s = Setup(lease_chunk(1))
+    original = s.pause
+
+    async def stop_on_low_space(stop: asyncio.Event, seconds: float) -> bool:
+        stop.set()  # дошли до паузы «мало места»: блок уже обработан, можно заканчивать
+        return await original(stop, seconds)
+
+    s.pause = stop_on_low_space  # type: ignore[method-assign]
+    await run_with_disk(s, Disk(False, True))
+    assert s.processed == [1]
+
+
+async def test_without_a_disk_check_the_loop_works_as_before() -> None:
+    s = Setup(lease_chunk(1))
+    await s.run()
+    assert s.processed == [1]

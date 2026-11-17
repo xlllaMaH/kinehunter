@@ -23,6 +23,7 @@ import json
 import logging
 import os
 import random
+import re
 from collections.abc import Awaitable, Callable
 from contextlib import suppress
 from dataclasses import dataclass, field
@@ -45,7 +46,7 @@ from agent.hls import (
     parse_media_playlist,
     plan_fetches,
 )
-from agent.ratelimit import RateLimiter
+from agent.ratelimit import RateLimiter, ShareLimiter
 from agent.registration import wait_or_stop
 from agent.storage import ItemPaths, StoragePathError, item_paths
 from agent.target import (
@@ -114,7 +115,7 @@ async def ffmpeg_mux(video: Path, audio: Path, out: Path) -> None:
 class DownloadContext:
     client: CoordinatorClient
     target: TargetClient
-    limiter: RateLimiter
+    limiter: RateLimiter | ShareLimiter
     storage: Path
     stop: asyncio.Event
     pause: Callable[[asyncio.Event, float], Awaitable[bool]] = wait_or_stop
@@ -171,40 +172,83 @@ async def _get_playlist(ctx: DownloadContext, url: str) -> tuple[str, str]:
     raise AssertionError("unreachable")
 
 
+def _resume_headers(fetch: Fetch, received: int) -> dict[str, str] | None:
+    """Заголовок Range: исходный диапазон блока или то, что осталось после обрыва."""
+    if fetch.start is not None:
+        return {"Range": f"bytes={fetch.start + received}-{fetch.end}"}
+    return {"Range": f"bytes={received}-"} if received else None
+
+
+_CONTENT_RANGE = re.compile(r"\s*bytes\s+(\d+)-\d+/(?:\d+|\*)\s*")
+
+
+def _content_range_start(headers: httpx.Headers) -> int | None:
+    """Первый байт из `Content-Range: bytes a-b/total`, если заголовок есть и понятен."""
+    match = _CONTENT_RANGE.fullmatch(headers.get("content-range", ""))
+    return int(match.group(1)) if match else None
+
+
 async def _write_fetch(
     ctx: DownloadContext, fetch: Fetch, out: BinaryIO, digest: "hashlib._Hash", written: int
 ) -> tuple[int, "hashlib._Hash"]:
     """Один запрос в файл с повторами: новая позиция и хеш, продолженный этим куском.
 
-    Перед каждой попыткой файл усекается до `written`, а хеш берётся от копии: частично
-    пришедший кусок не попадает ни в файл, ни в sha256. Диапазон должен прийти диапазоном (206)
-    и полной длины; ответ 200 на запрос диапазона значит «сервер его не понял», тогда качать
-    нечем и повторять бессмысленно.
+    Обрыв посреди тела не выбрасывает уже пришедшее (5.20): повтор просит только недостающее
+    через Range и дописывает его, а хеш продолжается с принятого. Начать кусок заново приходится,
+    если сервер на запрос остатка ответил 200 (целый сегмент, Range не понял), отдал не тот
+    диапазон или 416: файл усекается до начала куска, хеш берётся от копии на этот момент.
+    Ответ 200 на запрос диапазона у блока большого файла значит «Range не понят» и отдаёт файл
+    целиком: качать нечем, повторять бессмысленно.
     """
-    headers = None if fetch.start is None else {"Range": f"bytes={fetch.start}-{fetch.end}"}
-    for attempt in range(ctx.max_attempts):
-        out.seek(written)
+    block_start = written  # с какого места файла начинается этот запрос
+    part_digest = digest.copy()  # хеш начала файла и всего, что принято по этому запросу
+    received = 0  # сколько байт этого запроса уже в файле
+
+    def start_over() -> None:
+        nonlocal part_digest, received
+        out.seek(block_start)
         out.truncate()
+        part_digest, received = digest.copy(), 0
+
+    for attempt in range(ctx.max_attempts):
+        out.seek(block_start + received)
+        out.truncate()
+        headers = _resume_headers(fetch, received)
+        want_first = (fetch.start or 0) + received  # с какого байта должен начаться ответ
         retry_after: float | None = None
+        error = ""
         try:
             async with ctx.target.stream(fetch.url, headers) as response:
                 status = response.status_code
-                if status == (200 if headers is None else 206):
-                    attempt_digest, position = digest.copy(), written
-                    async for chunk in response.aiter_bytes():
-                        out.write(chunk)
-                        attempt_digest.update(chunk)
-                        position += len(chunk)
-                    if fetch.expected is None or position - written == fetch.expected:
-                        return position, attempt_digest
-                    error = f"short read ({position - written} of {fetch.expected} bytes)"
-                elif headers is not None and status == 200:
-                    raise DownloadFailedError("the server ignored the range request")
+                take = False  # тело этого ответа годится: пишем его
+                if headers is not None and status == 200:
+                    if fetch.start is not None:
+                        raise DownloadFailedError("the server ignored the range request")
+                    start_over()  # сегмент целиком: Range не поняли, берём тело с начала
+                    take = True
+                elif (headers is not None and status == 206) or (headers is None and status == 200):
+                    first = _content_range_start(response.headers) if headers else None
+                    if first is not None and first != want_first:
+                        start_over()
+                        error = "the server answered another range"
+                    else:
+                        take = True
+                elif status == 416:
+                    start_over()
+                    error = "range not satisfiable"
                 elif status != 429 and status < 500:
                     raise DownloadFailedError(f"segment: HTTP {status}")
                 else:
                     error = f"HTTP {status}"
                     retry_after = parse_retry_after(response.headers.get("retry-after"))
+                if take:
+                    async for chunk in response.aiter_bytes():
+                        out.write(chunk)
+                        part_digest.update(chunk)
+                        received += len(chunk)
+                    if fetch.expected is None or received == fetch.expected:
+                        return block_start + received, part_digest
+                    error = f"short read ({received} of {fetch.expected} bytes)"
         except (TargetUnavailableError, httpx.TransportError, TooManyRedirectsError) as exc:
             error = str(exc) or type(exc).__name__
         if attempt + 1 == ctx.max_attempts:

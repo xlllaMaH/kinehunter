@@ -24,6 +24,14 @@ class AgentSettings(BaseSettings):
     # Сколько видео качается одновременно и сколько найденных ждёт очереди на скачивание
     download_workers: int = Field(default=2, gt=0, le=64)
     download_queue_limit: int = Field(default=200, gt=0, le=100_000)
+    # Какую долю общего лимита запросов может занимать скачивание файлов; остальное остаётся
+    # проверке id, а пока файлов нет, проверка использует всё
+    download_rps_share: float = Field(default=0.3, gt=0, le=1)
+    # Ниже этого свободного места (МБ) агент не берёт новые блоки; координатор по тому же порогу
+    # не выдаёт блок (MIN_FREE_SPACE_MB в его настройках). На стенде 100, для настоящего сайта ~5000
+    min_free_space_mb: int = Field(default=1024, ge=0)
+    # Как часто свободный агент спрашивает у координатора брошенные загрузки (секунды)
+    pickup_interval_s: float = Field(default=15.0, gt=0)
     # Качество не выше этой высоты кадра (1080 = лучшее из того, что отдаёт сайт)
     download_max_height: int = Field(default=1080, ge=144, le=4320)
     log_level: str = "INFO"

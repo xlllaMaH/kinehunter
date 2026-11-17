@@ -8,6 +8,7 @@ from agent.ratelimit import (
     INITIAL_RPS,
     MIN_RPS,
     RateLimiter,
+    ShareLimiter,
 )
 from shared.config import rps_ceiling
 
@@ -271,3 +272,110 @@ def test_without_adaptive_mode_reports_change_nothing() -> None:
     limiter.report(429)
     limiter.report(200)
     assert limiter.current_rate() == 30.0
+
+
+# --- доля для файлов (5.17) -----------------------------------------------------------------
+
+
+def shared_limiters(fake: FakeTime, rate: float, share: float) -> tuple[RateLimiter, ShareLimiter]:
+    pages = limiter_for(rate, fake)
+    files = ShareLimiter(pages, share, clock=fake.clock, sleep=fake.sleep)
+    return pages, files
+
+
+async def test_files_alone_use_the_whole_rate_when_the_pages_are_idle() -> None:
+    fake = FakeTime()
+    _, files = shared_limiters(fake, 10.0, 0.3)
+    started = fake.now
+    await spend(files, 30)  # страниц нет: доля не нужна, как у обычного лимитера на 10 RPS
+    assert 1.9 <= fake.now - started <= 2.1
+
+
+async def test_files_are_held_to_their_share_while_pages_are_active() -> None:
+    fake = FakeTime()
+    pages, files = shared_limiters(fake, 10.0, 0.3)  # файлам 3 запроса в секунду
+    started = fake.now
+    finished: dict[str, float] = {}
+
+    async def run_files() -> None:
+        await spend(files, 30)
+        finished["files"] = fake.now - started
+
+    await asyncio.gather(spend(pages, 150), run_files())
+    # бакет на секунду вперёд (3), остальные 27 по 3 в секунду: около 9 секунд, а не 2-3
+    assert 8.0 <= finished["files"] <= 11.0
+
+
+async def test_files_get_the_whole_rate_once_the_pages_have_been_quiet_for_a_while() -> None:
+    fake = FakeTime()
+    pages, files = shared_limiters(fake, 10.0, 0.3)
+    await pages.acquire()
+    assert files.current_rate() == pytest.approx(3.0)  # страницы только что просили
+    fake.now += ShareLimiter.IDLE_S + 0.5
+    assert files.current_rate() == pytest.approx(10.0)  # блок закончился: доля снята
+    await pages.acquire()
+    assert files.current_rate() == pytest.approx(3.0)  # страницы вернулись: доля снова действует
+
+
+async def test_file_requests_do_not_count_as_a_demand_of_the_pages() -> None:
+    fake = FakeTime()
+    pages, files = shared_limiters(fake, 10.0, 0.3)
+    await spend(files, 5)
+    assert pages.primary_idle_for() == float("inf")  # страниц не было вовсе
+
+
+async def test_pages_alone_use_the_whole_rate_when_there_are_no_files() -> None:
+    fake = FakeTime()
+    pages, _ = shared_limiters(fake, 10.0, 0.3)
+    started = fake.now
+    await spend(pages, 30)
+    assert 1.9 <= fake.now - started <= 2.1  # как без доли: файлы ничего не отняли
+
+
+async def test_together_pages_and_files_never_exceed_the_total_rate() -> None:
+    fake = FakeTime()
+    pages, files = shared_limiters(fake, 10.0, 0.3)
+    started = fake.now
+
+    async def run(limiter: RateLimiter | ShareLimiter, count: int) -> None:
+        await spend(limiter, count)
+
+    await asyncio.gather(run(pages, 40), run(files, 20))
+    elapsed = fake.now - started
+    assert 60 / 10.0 - 1.1 <= elapsed <= 60 / 10.0 + 1.1  # 60 запросов при общих 10 в секунду
+
+
+async def test_the_share_follows_the_quota_when_it_changes() -> None:
+    fake = FakeTime()
+    box: list[float | None] = [10.0]
+    pages = limiter_for(None, fake, box=box)
+    files = ShareLimiter(pages, 0.5, clock=fake.clock, sleep=fake.sleep)
+    await pages.acquire()  # идёт проверка id: доля действует
+    assert files.current_rate() == pytest.approx(5.0)
+    box[0] = 20.0
+    assert files.current_rate() == pytest.approx(10.0)
+
+
+async def test_a_request_for_a_pause_and_the_results_go_to_the_shared_limiter() -> None:
+    fake = FakeTime()
+    pages, files = shared_limiters(fake, 100.0, 1.0)
+    files.pause_for(3.0)
+    started = fake.now
+    await pages.acquire()  # пауза файлов остановила и страницы: цель одна
+    assert fake.now - started >= 2.9
+    assert files.report is not None
+
+
+async def test_the_files_results_adjust_the_shared_aimd_rate() -> None:
+    fake = FakeTime()
+    pages = RateLimiter(lambda: 100.0, adaptive=True, clock=fake.clock, sleep=fake.sleep)
+    files = ShareLimiter(pages, 0.5, clock=fake.clock, sleep=fake.sleep)
+    before = pages.aimd_rate
+    files.report(429)
+    assert pages.aimd_rate == pytest.approx(before * 0.5)
+
+
+@pytest.mark.parametrize("share", [0, -0.1, 1.1])
+async def test_a_share_outside_zero_and_one_is_refused(share: float) -> None:
+    with pytest.raises(ValueError, match="share"):
+        ShareLimiter(limiter_for(10.0, FakeTime()), share)

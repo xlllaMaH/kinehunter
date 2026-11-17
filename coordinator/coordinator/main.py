@@ -1,11 +1,14 @@
-"""Приложение FastAPI: lifespan открывает и закрывает подключения к Postgres и Redis."""
+"""Приложение FastAPI: lifespan держит подключения к Postgres и Redis и фоновые задачи."""
 
+import asyncio
 from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 
 from fastapi import FastAPI
 
 from coordinator.api import errors, health, workers
+from coordinator.background.producer import producer_loop
+from coordinator.background.reaper import reaper_loop
 from coordinator.config import Settings, get_settings
 from coordinator.db.session import create_engine, create_session_factory
 from coordinator.redis import create_redis
@@ -22,9 +25,20 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         app.state.session_factory = create_session_factory(engine)
         app.state.redis = redis
         app.state.settings = cfg
+        stop = asyncio.Event()
+        factory = app.state.session_factory
+        background = []
+        if cfg.reaper_enabled:
+            background.append(asyncio.create_task(reaper_loop(factory, cfg, stop)))
+        if cfg.producer_enabled:
+            background.append(asyncio.create_task(producer_loop(factory, cfg, stop)))
         try:
             yield
         finally:
+            stop.set()
+            for task in background:
+                with suppress(asyncio.CancelledError):
+                    await task
             await redis.aclose()
             await engine.dispose()
 

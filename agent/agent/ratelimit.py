@@ -48,6 +48,7 @@ class RateLimiter:
         self._tokens: float | None = None  # None: бакет ещё не заполнен
         self._updated = 0.0
         self._blocked_until = 0.0
+        self._last_primary = float("-inf")  # когда последний раз просили токен для страниц
 
     def current_rate(self) -> float:
         """Действующая скорость: квота координатора в пределах [MIN_RPS, потолок].
@@ -98,8 +99,18 @@ class RateLimiter:
         self._updated = now
         return self._tokens
 
-    async def acquire(self) -> None:
-        """Возвращается, когда запрос разрешён. Ожидающие идут по очереди."""
+    def primary_idle_for(self) -> float:
+        """Сколько секунд никто не просил токен для страниц (проверок id)."""
+        return self._clock() - self._last_primary
+
+    async def acquire(self, *, primary: bool = True) -> None:
+        """Возвращается, когда запрос разрешён. Ожидающие идут по очереди.
+
+        `primary=False` для запросов файлов (через `ShareLimiter`): они не считаются спросом
+        страниц, иначе доля для файлов никогда бы не освобождалась.
+        """
+        if primary:
+            self._last_primary = self._clock()
         async with self._lock:
             while True:
                 now = self._clock()
@@ -116,6 +127,59 @@ class RateLimiter:
                 await self._sleep((1.0 - tokens) / rate)
 
 
+class ShareLimiter:
+    """Доля общего лимита для скачивания файлов (5.17).
+
+    У страниц и файлов один общий лимит цели. Пока идёт проверка id, файлам достаётся не больше
+    доли `share` от текущей скорости: скачивание не вытесняет проверку. Когда страницы
+    `IDLE_S` секунд не запрашивались (блок закончился, остались одни загрузки), доля снимается и
+    файлам доступна вся скорость: хвост скачиваний не должен тянуться на трети лимита зря.
+    Запрос файла проходит свой бакет и затем общий, поэтому вместе страницы и файлы никогда не
+    выходят за общий лимит. Итоги запросов и просьбы подождать (429) уходят в общий лимитер:
+    цель одна на всех.
+    """
+
+    IDLE_S = 2.0
+
+    def __init__(
+        self,
+        parent: RateLimiter,
+        share: float,
+        *,
+        clock: Callable[[], float] = time.monotonic,
+        sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+    ) -> None:
+        if not 0 < share <= 1:
+            raise ValueError("share must be in (0, 1]")
+        self._parent = parent
+        self._share = share
+        self._own = RateLimiter(
+            self.current_rate,
+            ceiling=float(HARD_MAX_RPS),
+            clock=clock,
+            sleep=sleep,
+        )
+
+    @property
+    def share(self) -> float:
+        return self._share
+
+    def current_rate(self) -> float:
+        """Скорость, доступная файлам сейчас: доля, пока идёт проверка, иначе вся."""
+        rate = self._parent.current_rate()
+        return rate if self._parent.primary_idle_for() >= self.IDLE_S else rate * self._share
+
+    async def acquire(self) -> None:
+        await self._own.acquire()
+        await self._parent.acquire(primary=False)
+
+    def report(self, status: int | None) -> None:
+        self._parent.report(status)
+
+    def pause_for(self, seconds: float) -> None:
+        self._parent.pause_for(seconds)
+
+
 __all__ = [
     "AIMD_MIN_RPS",
     "DECREASE_COOLDOWN_S",
@@ -125,4 +189,5 @@ __all__ = [
     "INITIAL_RPS",
     "MIN_RPS",
     "RateLimiter",
+    "ShareLimiter",
 ]

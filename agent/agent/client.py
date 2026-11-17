@@ -31,6 +31,8 @@ from shared.protocol import (
     OkResponse,
     ProgressRequest,
     ProgressResponse,
+    QueuedDownloadsRequest,
+    QueuedDownloadsResponse,
     RegisterRequest,
     RegisterResponse,
     ResourceSnapshot,
@@ -218,13 +220,20 @@ class CoordinatorClient:
         request = CompleteRequest(idempotency_key=self.new_key(), chunk_id=chunk_id)
         return await self._agent_post("complete", request, OkResponse)
 
-    async def fail(self, chunk_id: int, reason: str) -> OkResponse:
-        request = FailRequest(idempotency_key=self.new_key(), chunk_id=chunk_id, reason=reason)
+    async def fail(self, chunk_id: int, reason: str, *, cancelled: bool = False) -> OkResponse:
+        request = FailRequest(
+            idempotency_key=self.new_key(), chunk_id=chunk_id, reason=reason, cancelled=cancelled
+        )
         return await self._agent_post("fail", request, OkResponse)
 
     async def claim_download(self, item_id: int) -> DownloadClaimResponse:
         request = DownloadClaimRequest(idempotency_key=self.new_key(), item_id=item_id)
         return await self._agent_post("downloads/claim", request, DownloadClaimResponse)
+
+    async def queued_downloads(self, limit: int) -> QueuedDownloadsResponse:
+        """Видео без хозяина, которые координатор готов отдать этому агенту (5.16a)."""
+        request = QueuedDownloadsRequest(idempotency_key=self.new_key(), limit=limit)
+        return await self._agent_post("downloads/queued", request, QueuedDownloadsResponse)
 
     async def download_done(
         self, download_id: int, path: str, size: int, sha256: str

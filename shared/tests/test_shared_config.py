@@ -6,6 +6,7 @@ from shared.config import (
     check_target_url,
     clamp_rps,
     get_allowed_hosts,
+    is_mock_target,
     rps_ceiling,
 )
 
@@ -119,3 +120,11 @@ def test_hard_cap_cannot_be_raised_via_env(monkeypatch: pytest.MonkeyPatch) -> N
     monkeypatch.setenv("HARD_MAX_RPS", "100000")
     monkeypatch.setenv("MAX_RPS", "100000")
     assert clamp_rps(100000.0) == HARD_MAX_RPS
+
+
+def test_only_the_host_mock_is_the_mock_target() -> None:
+    assert is_mock_target("http://mock:8001/1")
+    assert is_mock_target("http://MOCK:8001")
+    assert not is_mock_target("https://kinescope.io/1")
+    assert not is_mock_target("http://mock.evil.example/1")
+    assert not is_mock_target("not a url")

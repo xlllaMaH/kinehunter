@@ -5,7 +5,7 @@ from dataclasses import dataclass
 
 from shared.protocol import ItemResult
 from shared.statuses import ItemStatus
-from sqlalchemy import and_, func, literal_column, or_, select
+from sqlalchemy import and_, func, literal_column, or_, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -142,3 +142,27 @@ async def _upsert_metadata(
             },
         )
     )
+
+
+async def reset_checking(
+    session: AsyncSession, *, job_id: int, start: int, end: int, to: ItemStatus
+) -> int:
+    """Элементы блока из `checking` переводит в `to`: агент пропал, не закончив проверку.
+
+    `pending` значит «проверить заново», `failed` значит «блок не удался». Затрагивает только
+    `checking`: итоги проверки (`found`, `not_found` и дальше) не откатываются. Возвращает число
+    сброшенных.
+    """
+    if to not in (ItemStatus.PENDING, ItemStatus.FAILED):
+        raise ValueError("a stuck item can only go back to pending or to failed")
+    result = await session.execute(
+        update(Item)
+        .where(
+            Item.job_id == job_id,
+            Item.external_id.between(start, end),
+            Item.status == ItemStatus.CHECKING,
+        )
+        .values(status=to)
+        .execution_options(synchronize_session=False)
+    )
+    return int(result.rowcount)  # type: ignore[attr-defined]

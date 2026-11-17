@@ -31,6 +31,7 @@ from agent.extractor import extract_page
 from agent.heartbeat import AgentState
 from agent.ratelimit import RateLimiter
 from agent.registration import wait_or_stop
+from agent.runtime import AdjustableLimit
 from agent.target import TargetClient, TargetResponse, TargetUnavailableError
 
 logger = logging.getLogger("agent.block")
@@ -146,7 +147,8 @@ async def _run_checks(
     ctx: BlockContext, chunk: ChunkLease, buffer: ResultBuffer
 ) -> BlockOutcome | None:
     """Раздаёт id по проверкам, не больше `threads` одновременно. None: все id раздано."""
-    semaphore = asyncio.Semaphore(max(1, ctx.state.threads))
+    # предел читается из состояния при каждом id: смена threads по heartbeat действует сразу (5.23)
+    semaphore = AdjustableLimit(lambda: ctx.state.threads)
 
     async def one(external_id: int) -> None:
         try:
@@ -180,6 +182,10 @@ async def _queue_found(
 
 
 async def process_block(ctx: BlockContext, chunk: ChunkLease) -> BlockOutcome:
+    # Команда отмены относилась к прежнему блоку, а флаг остаётся взведённым до следующего
+    # heartbeat: без сброса новый блок сразу отменился бы (после остановки одного задания и запуска
+    # другого). Если отмена касается и этого блока, координатор повторит её в ближайшем heartbeat.
+    ctx.state.cancel_requested = False
     buffer = ResultBuffer(
         ctx.client,
         chunk.chunk_id,
@@ -247,6 +253,6 @@ async def _complete(ctx: BlockContext, chunk: ChunkLease) -> BlockOutcome:
 async def _release(ctx: BlockContext, chunk: ChunkLease) -> None:
     """Блок брошен по команде координатора: возвращаем его, причина попадёт в журнал событий."""
     try:
-        await ctx.client.fail(chunk.chunk_id, "cancelled by the coordinator")
+        await ctx.client.fail(chunk.chunk_id, "cancelled by the coordinator", cancelled=True)
     except (CoordinatorError, TransientError) as exc:
         logger.warning("block %d: could not hand the block back: %s", chunk.chunk_id, exc)

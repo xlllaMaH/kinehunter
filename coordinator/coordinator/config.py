@@ -25,12 +25,43 @@ class Settings(BaseSettings):
     chunk_max_attempts: int = Field(default=3, ge=1)
     # Сколько хранить ответ на запрос агента с idempotency_key (повтор вернёт тот же ответ)
     idempotency_ttl_s: int = Field(default=600, gt=0)
+    # Агенту с меньшим свободным местом блоки не выдаются. По умолчанию хватает на пару видео по
+    # 1-1,5 ГБ (файл, дорожки и склейка занимают место одновременно); на учебном стенде меньше.
+    min_free_space_mb: int = Field(default=1024, ge=0)
     # Сколько агенту ждать, если свободных блоков нет (ответ lease: «подожди N секунд»)
     lease_idle_wait_s: float = Field(default=5.0, gt=0)
     # Общий RPS на цель делится поровну между агентами онлайн; потолок HARD_MAX_RPS зашит в shared
     total_rps: float = Field(default=30.0, gt=0, le=HARD_MAX_RPS)
     # Снимок агента в Redis живёт три heartbeat: пропал агент, пропал и снимок
     worker_state_ttl_s: int = Field(default=15, gt=0)
+    # Reaper (фоновая уборка за пропавшими агентами): как часто работает, через сколько пропущенных
+    # heartbeat агент считается offline и сколько загрузка может молчать, прежде чем станет failed
+    reaper_enabled: bool = True
+    reaper_interval_s: float = Field(default=5.0, gt=0)
+    worker_offline_after_missed: int = Field(default=2, ge=1)
+    download_stale_s: float = Field(default=60.0, gt=0)
+    # Сколько раз потерянную загрузку элемента пробуют снова, прежде чем элемент станет failed
+    download_max_attempts: int = Field(default=3, ge=1)
+    # `found` старше этого срока считается брошенным и раздаётся агентам (5.16a); раньше его ещё
+    # держит в очереди нашедший агент (файлы по 1 ГБ в очереди ждут минуты)
+    orphan_found_after_s: float = Field(default=300.0, gt=0)
+    # Первый проход после старта координатора откладывается: пока он был недоступен, агенты не
+    # могли прислать heartbeat, и их аренды выглядят истёкшими. Живые агенты успеют их продлить.
+    reaper_startup_grace_s: float = Field(default=15.0, ge=0)
+
+    # Producer: дорезает блоки у выполняющихся заданий, пока свободных меньше запаса
+    # (`producer_reserve_per_agent` на каждого агента online)
+    producer_enabled: bool = True
+    producer_interval_s: float = Field(default=5.0, gt=0)
+    producer_reserve_per_agent: int = Field(default=2, ge=1)
+
+    @property
+    def min_free_bytes(self) -> int:
+        return self.min_free_space_mb * 1024 * 1024
+
+    @property
+    def worker_offline_after_s(self) -> float:
+        return self.heartbeat_interval_s * self.worker_offline_after_missed
 
     @model_validator(mode="after")
     def _check_urls(self) -> Self:

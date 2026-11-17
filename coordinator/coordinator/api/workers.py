@@ -19,6 +19,9 @@ from shared.protocol import (
     OkResponse,
     ProgressRequest,
     ProgressResponse,
+    QueuedDownload,
+    QueuedDownloadsRequest,
+    QueuedDownloadsResponse,
     RegisterRequest,
     RegisterResponse,
 )
@@ -32,6 +35,7 @@ from coordinator.db.repo import chunks, downloads, events, items, workers
 from coordinator.db.repo.chunks import CloseOutcome
 from coordinator.db.repo.downloads import ClaimOutcome, DoneOutcome
 from coordinator.domain.enums import EventLevel, OperationResult
+from coordinator.domain.rps import split_rps
 from coordinator.security import issue_token, secrets_match
 from coordinator.services import live
 
@@ -85,9 +89,15 @@ async def heartbeat(
     команды не требует: новых блоков агент просто не получает (lease отвечает «подожди»).
     """
     settings: Settings = request.app.state.settings
-    status = await workers.touch_heartbeat(session, worker.id)
+    status = await workers.touch_heartbeat(
+        session, worker.id, disk_free=body.resources.disk_free if body.resources else None
+    )
     extended = await chunks.extend_all(
         session, worker_id=worker.id, lease_seconds=settings.lease_seconds
+    )
+    # что агент качает сейчас: пока он об этом сообщает, reaper не считает загрузку потерянной
+    await downloads.touch_active(
+        session, worker_id=worker.id, reported=[(d.item_id, d.bytes_done) for d in body.downloads]
     )
 
     commands: list[Command] = []
@@ -109,9 +119,13 @@ async def heartbeat(
         ttl_s=settings.worker_state_ttl_s,
     )
 
-    online = max(1, await workers.count_online(session))
+    # Общий RPS делится между агентами online по потокам. Сам агент в расчёте всегда есть: даже
+    # отключённый оператором (disabled) получает свою долю от того, что осталось бы с ним.
+    sharing = await workers.online_threads(session)
+    sharing[worker.id] = worker.threads
+    quota = split_rps(settings.total_rps, sharing)[worker.id]
     return HeartbeatResponse(
-        rps_quota=clamp_rps(settings.total_rps / online),
+        rps_quota=clamp_rps(quota),
         threads=worker.threads,
         commands=commands,
     )
@@ -127,7 +141,12 @@ async def lease(
     Отключённый агент, пауза и остановка задания, пустая очередь: всё это «подожди N секунд».
     """
     settings: Settings = request.app.state.settings
-    chunk = await chunks.lease(session, worker_id=worker.id, lease_seconds=settings.lease_seconds)
+    chunk = await chunks.lease(
+        session,
+        worker_id=worker.id,
+        lease_seconds=settings.lease_seconds,
+        min_free_bytes=settings.min_free_bytes,
+    )
     if chunk is None or chunk.lease_expires_at is None:
         return LeaseResponse(wait_s=settings.lease_idle_wait_s)
     return LeaseResponse(
@@ -222,15 +241,18 @@ async def fail(
         chunk_id=body.chunk_id,
         worker_id=worker.id,
         max_attempts=settings.chunk_max_attempts,
+        cancelled=body.cancelled,
     )
     if closed.outcome is CloseOutcome.NOT_OWNER or closed.chunk is None:
         raise ApiError(409, "chunk_not_owned", "the chunk is no longer leased to this worker")
     exhausted = closed.outcome is CloseOutcome.FAILED
     await events.record(
         session,
-        operation="chunk.fail",
-        result=OperationResult.FAILURE,
-        level=EventLevel.ERROR if exhausted else EventLevel.WARNING,
+        operation="chunk.cancelled" if body.cancelled else "chunk.fail",
+        result=OperationResult.SUCCESS if body.cancelled else OperationResult.FAILURE,
+        level=EventLevel.INFO
+        if body.cancelled
+        else (EventLevel.ERROR if exhausted else EventLevel.WARNING),
         job_id=closed.chunk.job_id,
         worker_id=worker.id,
         chunk_id=closed.chunk.id,
@@ -239,6 +261,37 @@ async def fail(
         details={"outcome": closed.outcome.value, "attempt": closed.chunk.attempt},
     )
     return OkResponse()
+
+
+@agent_router.post("/{worker_id}/downloads/queued", response_model=QueuedDownloadsResponse)
+async def queued_downloads(
+    body: QueuedDownloadsRequest, request: Request, session: SessionDep, worker: CurrentWorker
+) -> QueuedDownloadsResponse:
+    """Что скачать агенту без дела: видео, оставшиеся без хозяина (5.16a).
+
+    Это элементы, чью загрузку потерял reaper, и найденные, но давно не тронутые. Агент ставит их
+    в свою очередь и идёт обычным путём (claim, скачивание, done). Агенту, у которого мало места
+    или которого отключили, ничего не выдаётся. Один элемент могут получить двое, лишнего
+    скачивания это не даст: `claim` пропустит только одного.
+    """
+    settings: Settings = request.app.state.settings
+    low_disk = worker.disk_free is not None and worker.disk_free < settings.min_free_bytes
+    if worker.status is WorkerStatus.DISABLED or low_disk:
+        return QueuedDownloadsResponse()
+    found = await downloads.orphans(
+        session, limit=body.limit, found_older_than_s=settings.orphan_found_after_s
+    )
+    return QueuedDownloadsResponse(
+        items=[
+            QueuedDownload(
+                item_id=o.item_id,
+                external_id=o.external_id,
+                manifest_url=o.manifest_url,
+                title=o.title,
+            )
+            for o in found
+        ]
+    )
 
 
 @agent_router.post("/{worker_id}/downloads/claim", response_model=DownloadClaimResponse)

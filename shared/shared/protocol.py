@@ -22,6 +22,9 @@ from pydantic import (
 from shared.statuses import ItemStatus
 
 # C0 (кроме \t \n \r), DEL, C1 и одиночные суррогаты
+# Больше потоков на одного агента не бывает: предел и для регистрации, и для смены координатором
+MAX_THREADS = 1024
+
 _UNSAFE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\ud800-\udfff]")
 _WHITESPACE_CONTROLS = re.compile(r"[\t\n\r]")
 
@@ -92,6 +95,8 @@ class ResourceSnapshot(ProtocolModel):
     swap_total: Annotated[int, Field(ge=0)] | None = None
     disk_used: Annotated[int, Field(ge=0)] | None = None
     disk_total: Annotated[int, Field(ge=0)] | None = None
+    # свободно агенту (psutil free, с учётом резерва ФС): по нему координатор решает, давать ли блок
+    disk_free: Annotated[int, Field(ge=0)] | None = None
     net_bytes_sent: Annotated[int, Field(ge=0)] | None = None
     net_bytes_recv: Annotated[int, Field(ge=0)] | None = None
     disk_read_bytes: Annotated[int, Field(ge=0)] | None = None
@@ -111,7 +116,7 @@ class ActiveDownload(ProtocolModel):
 class RegisterRequest(AgentRequest):
     name: Annotated[CleanLine, Field(min_length=1, max_length=100)]
     version: Annotated[CleanLine, Field(max_length=50)] | None = None
-    threads: Annotated[int, Field(gt=0, le=1024)]
+    threads: Annotated[int, Field(gt=0, le=MAX_THREADS)]
     resources: ResourceSnapshot | None = None
 
 
@@ -131,7 +136,7 @@ class HeartbeatRequest(AgentRequest):
 
 class HeartbeatResponse(ProtocolModel):
     rps_quota: Annotated[float, Field(gt=0)]
-    threads: Annotated[int, Field(gt=0, le=1024)]
+    threads: Annotated[int, Field(gt=0, le=MAX_THREADS)]
     commands: list[Command] = Field(default_factory=list)
 
 
@@ -219,6 +224,23 @@ class DownloadClaimResponse(ProtocolModel):
         return self
 
 
+class QueuedDownloadsRequest(AgentRequest):
+    """Агент без дела просит скачать то, что осталось без хозяина (5.16a)."""
+
+    limit: Annotated[int, Field(ge=1, le=50)] = 10
+
+
+class QueuedDownload(ProtocolModel):
+    item_id: Annotated[int, Field(ge=0)]
+    external_id: Annotated[int, Field(ge=0)]
+    manifest_url: Annotated[CleanLine, Field(max_length=2048)]  # откуда качать (из метаданных)
+    title: Annotated[CleanLine, Field(max_length=2000)] | None = None
+
+
+class QueuedDownloadsResponse(ProtocolModel):
+    items: list[QueuedDownload] = Field(default_factory=list)
+
+
 class DownloadDoneRequest(AgentRequest):
     download_id: int
     path: Annotated[CleanLine, Field(min_length=1, max_length=4096)]
@@ -236,6 +258,8 @@ class CompleteRequest(AgentRequest):
 class FailRequest(AgentRequest):
     chunk_id: int
     reason: Annotated[CleanText, Field(min_length=1, max_length=1000)]
+    # Блок брошен по команде координатора (задание останавливают), не из-за сбоя: без траты попытки
+    cancelled: bool = False
 
 
 __all__ = [

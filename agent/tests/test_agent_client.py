@@ -109,6 +109,16 @@ async def test_every_call_uses_the_bearer_token_and_the_agent_path() -> None:
         "complete": {"ok": True},
         "fail": {"ok": True},
         "downloads/claim": {"granted": True, "download_id": 3},
+        "downloads/queued": {
+            "items": [
+                {
+                    "item_id": 4,
+                    "external_id": 77,
+                    "manifest_url": "http://mock:8001/77/master.m3u8",
+                    "title": "T",
+                }
+            ]
+        },
         "downloads/done": {"ok": True},
     }
 
@@ -128,6 +138,8 @@ async def test_every_call_uses_the_bearer_token_and_the_agent_path() -> None:
     assert (await client.fail(9, "disk full")).ok
     claim = await client.claim_download(2)
     assert claim.granted and claim.download_id == 3
+    queued = await client.queued_downloads(5)
+    assert [(i.item_id, i.external_id, i.title) for i in queued.items] == [(4, 77, "T")]
     assert (await client.download_done(3, "a/b.mp4", 10, "a" * 64)).ok
     assert [r.url.path.removeprefix("/api/workers/7/") for r in rec.requests] == list(answers)
     assert all(r.headers["authorization"] == f"Bearer {TOKEN}" for r in rec.requests)
@@ -268,3 +280,12 @@ async def test_errors_and_logs_do_not_contain_secrets(caplog: pytest.LogCaptureF
         await client.complete(1)
     assert TOKEN not in caplog.text and ENROLL not in caplog.text
     assert TOKEN not in str(info.value) and ENROLL not in str(info.value)
+
+
+async def test_fail_carries_the_cancelled_flag_only_when_asked() -> None:
+    client, rec = registered(lambda r: json_response({"ok": True}))
+    await client.fail(9, "boom")
+    await client.fail(9, "stop", cancelled=True)
+    first, second = rec.bodies()
+    assert first["cancelled"] is False
+    assert second["cancelled"] is True

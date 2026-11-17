@@ -118,7 +118,11 @@ def _job_is_open_to(worker_id: int):
 
 
 async def lease(
-    session: AsyncSession, *, worker_id: int, lease_seconds: int = DEFAULT_LEASE_SECONDS
+    session: AsyncSession,
+    *,
+    worker_id: int,
+    lease_seconds: int = DEFAULT_LEASE_SECONDS,
+    min_free_bytes: int | None = None,
 ) -> RangeChunk | None:
     """Выдаёт агенту один блок в аренду или None, если выдавать нечего.
 
@@ -128,14 +132,20 @@ async def lease(
     левее ещё не тронутых), затем свободный. Среди кандидатов побеждает меньший номер задания
     и меньший `start`. Блок захватывается через `FOR UPDATE SKIP LOCKED`: параллельный запрос
     не ждёт и не получает тот же блок, а берёт следующий. Новая выдача увеличивает `attempt`,
-    возврат своего блока нет. Агент без права на блоки (disabled) ничего не получает.
+    возврат своего блока нет. Агент без права на блоки (disabled) ничего не получает. Не получает
+    и агент, у которого по последнему heartbeat свободно меньше `min_free_bytes`: новые файлы ему
+    некуда класть. Если место неизвестно (агент его не присылал), блок выдаётся.
     """
     if lease_seconds <= 0:
         raise ValueError("lease_seconds must be positive")
-    status = await session.scalar(select(Worker.status).where(Worker.id == worker_id))
-    if status is None:
+    row = (
+        await session.execute(select(Worker.status, Worker.disk_free).where(Worker.id == worker_id))
+    ).one_or_none()
+    if row is None:
         raise WorkerNotFoundError(f"worker {worker_id} does not exist")
-    if status is WorkerStatus.DISABLED:
+    if row.status is WorkerStatus.DISABLED:
+        return None
+    if min_free_bytes is not None and row.disk_free is not None and row.disk_free < min_free_bytes:
         return None
 
     now = func.clock_timestamp()
@@ -334,22 +344,32 @@ async def complete(session: AsyncSession, *, chunk_id: int, worker_id: int) -> C
 
 
 async def fail(
-    session: AsyncSession, *, chunk_id: int, worker_id: int, max_attempts: int
+    session: AsyncSession,
+    *,
+    chunk_id: int,
+    worker_id: int,
+    max_attempts: int,
+    cancelled: bool = False,
 ) -> Closed:
     """Агент не смог обработать блок. Блок возвращается в очередь или, если попытки кончились,
     помечается failed (иначе блок, на котором падают все агенты, ходил бы по кругу вечно).
 
     При возврате в очередь `next_id` сохраняется: следующий агент продолжит с того же места.
+    `cancelled`: агент бросил блок по команде координатора (задание останавливают). Это не сбой:
+    блок всегда возвращается в очередь, а выданная попытка возвращается, чтобы остановки и
+    возобновления задания не расходовали попытки и блок не становился failed.
     """
     if max_attempts < 1:
         raise ValueError("max_attempts must be at least 1")
     chunk = await _own_chunk(session, chunk_id)
     if chunk is None or chunk.status is not ChunkStatus.LEASED or chunk.leased_by != worker_id:
         return Closed(CloseOutcome.NOT_OWNER, chunk)
-    if chunk.attempt < max_attempts:
+    if cancelled or chunk.attempt < max_attempts:
         chunk.status = ChunkStatus.PENDING
         chunk.leased_by = None
         chunk.lease_expires_at = None
+        if cancelled:
+            chunk.attempt = max(0, chunk.attempt - 1)
         outcome = CloseOutcome.RETRY
     else:
         chunk.status = ChunkStatus.FAILED
@@ -357,3 +377,66 @@ async def fail(
         outcome = CloseOutcome.FAILED
     await session.flush()
     return Closed(outcome, chunk)
+
+
+@dataclass(frozen=True)
+class Reclaimed:
+    """Блок, у которого истекла аренда: куда он ушёл и какие id в нём лежат."""
+
+    chunk_id: int
+    job_id: int
+    start: int
+    end: int
+    worker_id: int | None  # кто держал блок
+    failed: bool  # True: попытки кончились, блок стал failed, а не вернулся в очередь
+
+
+async def reclaim_expired(session: AsyncSession, *, max_attempts: int) -> list[Reclaimed]:
+    """Забирает блоки с истёкшей арендой у пропавших агентов (reaper).
+
+    Блок возвращается в `pending` с сохранённым `next_id`: следующий агент продолжит с того же
+    места. Блок, который уже выдавали `max_attempts` раз, становится `failed`: иначе блок, на
+    котором падают все агенты, ходил бы по кругу вечно (так же, как после `fail`).
+    """
+    if max_attempts < 1:
+        raise ValueError("max_attempts must be at least 1")
+    # Строки блокируются: продлевающий аренду агент (`renew`) держит свою блокировку, и такой
+    # блок на этом проходе пропускается, а не отбирается у живого агента.
+    rows = (
+        await session.execute(
+            select(
+                RangeChunk.id,
+                RangeChunk.job_id,
+                RangeChunk.start,
+                RangeChunk.end,
+                RangeChunk.leased_by,
+                RangeChunk.attempt,
+            )
+            .where(
+                RangeChunk.status == ChunkStatus.LEASED,
+                RangeChunk.lease_expires_at < func.clock_timestamp(),
+            )
+            .order_by(RangeChunk.id)
+            .with_for_update(skip_locked=True)
+        )
+    ).all()
+    exhausted = [r.id for r in rows if r.attempt >= max_attempts]
+    returned = [r.id for r in rows if r.attempt < max_attempts]
+    if exhausted:
+        await session.execute(
+            update(RangeChunk)
+            .where(RangeChunk.id.in_(exhausted))
+            .values(status=ChunkStatus.FAILED, lease_expires_at=None)
+            .execution_options(synchronize_session=False)
+        )
+    if returned:
+        await session.execute(
+            update(RangeChunk)
+            .where(RangeChunk.id.in_(returned))
+            .values(status=ChunkStatus.PENDING, leased_by=None, lease_expires_at=None)
+            .execution_options(synchronize_session=False)
+        )
+    exhausted_set = set(exhausted)
+    return [
+        Reclaimed(r.id, r.job_id, r.start, r.end, r.leased_by, r.id in exhausted_set) for r in rows
+    ]

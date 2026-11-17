@@ -287,3 +287,22 @@ async def test_the_user_agent_is_sent_and_says_what_this_is() -> None:
     await TargetClient(http).get(f"{BASE}/x")
     await http.aclose()
     assert seen and "student project" in seen[0]
+
+
+# --- имя агента для мока (5.10) -------------------------------------------------------------
+
+
+async def test_the_worker_id_header_goes_only_where_it_is_asked_for() -> None:
+    seen: list[httpx.Headers] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request.headers)
+        return httpx.Response(200)
+
+    for worker_id in ("worker-02", None):
+        http = make_http_client(transport=httpx.MockTransport(handler), worker_id=worker_id)
+        await TargetClient(http).get("http://mock:8001/1")
+        await http.aclose()
+    assert seen[0]["x-worker-id"] == "worker-02"
+    assert "x-worker-id" not in seen[1]
+    assert seen[0]["user-agent"].startswith("video-discovery-lab")

@@ -117,6 +117,8 @@ async def api(migrated: Stack) -> AsyncIterator[Api]:
         database_url=migrated.database_url,  # type: ignore[arg-type]
         redis_url=migrated.redis_url,  # type: ignore[arg-type]
         agent_enrollment_key=ENROLLMENT_KEY,  # type: ignore[arg-type]
+        reaper_enabled=False,  # тесты сами задают аренды и сроки: фоновая уборка им бы мешала
+        producer_enabled=False,  # и фоновое создание блоков тоже
     )
     app = create_app(settings)
     async with app.router.lifespan_context(app):

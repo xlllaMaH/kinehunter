@@ -1,5 +1,27 @@
 name: video-discovery
 
+x-agent: &agent
+  image: video-discovery-agent
+  # SIGTERM: агент доделывает идущие запросы и отправляет последний progress (5.24); по умолчанию
+  # Docker ждёт 10 с и затем убивает, а при тяжёлой остановке (склейка ffmpeg) этого может не хватить
+  stop_grace_period: 30s
+  depends_on:
+    coordinator:
+      condition: service_healthy
+    toxiproxy:
+      condition: service_healthy
+
+x-agent-env: &agent-env
+  COORDINATOR_URL: http://coordinator:8000
+  STORAGE_PATH: /data
+  AGENT_ENROLLMENT_KEY: ${AGENT_ENROLLMENT_KEY:?задай AGENT_ENROLLMENT_KEY в .env}
+  # По умолчанию агент ходит только на мок. Для настоящего сайта задай в .env оба значения
+  # (см. .env.example); потолок 50 RPS для не-мока зашит в код (shared.config.rps_ceiling).
+  ALLOWED_TARGET_HOSTS: ${ALLOWED_TARGET_HOSTS:-mock}
+  DOWNLOAD_MAX_HEIGHT: ${DOWNLOAD_MAX_HEIGHT:-1080}
+  # Ниже этого свободного места (МБ) агент не берёт новые блоки (тот же порог у координатора)
+  MIN_FREE_SPACE_MB: ${MIN_FREE_SPACE_MB:-100}
+
 services:
   postgres:
     image: postgres:16
@@ -49,6 +71,9 @@ services:
       DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
       REDIS_URL: redis://redis:6379/0
       AGENT_ENROLLMENT_KEY: ${AGENT_ENROLLMENT_KEY:?задай AGENT_ENROLLMENT_KEY в .env}
+      # Агенту с меньшим свободным местом блоки не выдаются. На учебном стенде у worker-03 всего
+      # 500 МБ (tmpfs), поэтому порог 100 МБ; для настоящего сайта в .env ставь около 5000.
+      MIN_FREE_SPACE_MB: ${MIN_FREE_SPACE_MB:-100}
     depends_on:
       postgres:
         condition: service_healthy
@@ -64,7 +89,8 @@ services:
       timeout: 3s
       retries: 10
 
-  mock:
+  # Настоящий мок. Имя `mock` для агентов носит toxiproxy (ниже): агенты ходят к моку через него.
+  mock-origin:
     build:
       context: .
       dockerfile: mock/Dockerfile
@@ -81,30 +107,71 @@ services:
       timeout: 3s
       retries: 10
 
-  # Один агент для MVP-1. Три агента (worker-01..03 с разными ресурсами) появятся на этапе 5.
-  agent:
+  # Сетевые сбои между агентами и моком (Toxiproxy). Свой прокси на агента: порты 8101..8103 из
+  # deploy/toxiproxy.json. Агенты видят его как хост `mock`, поэтому для них цель по-прежнему мок.
+  # API на 127.0.0.1:8474: `toxiproxy-cli` или HTTP (latency, timeout, limit_data, reset_peer...).
+  toxiproxy:
+    image: ghcr.io/shopify/toxiproxy:2.12.0@sha256:9378ed52a28bc50edc1350f936f518f31fa95f0d15917d6eb40b8e376d1a214e
+    command: ["-host=0.0.0.0", "-config=/config/toxiproxy.json"]
+    volumes:
+      - ./deploy/toxiproxy.json:/config/toxiproxy.json:ro
+    ports:
+      - "127.0.0.1:${TOXIPROXY_PORT:-8474}:8474"
+    networks:
+      default:
+        aliases:
+          - mock
+    depends_on:
+      mock-origin:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "/toxiproxy-cli", "list"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  # Три агента из одного образа (значения из stand.yaml). Образ собирает worker-01, остальные его берут.
+  worker-01:
+    <<: *agent
     build:
       context: .
       dockerfile: agent/Dockerfile
+    cpus: 0.5
+    mem_limit: 256m
     environment:
+      <<: *agent-env
       WORKER_NAME: worker-01
-      COORDINATOR_URL: http://coordinator:8000
+      TARGET_BASE_URL: ${TARGET_BASE_URL:-http://mock:8101}
       THREADS: 16
-      STORAGE_PATH: /data
-      AGENT_ENROLLMENT_KEY: ${AGENT_ENROLLMENT_KEY:?задай AGENT_ENROLLMENT_KEY в .env}
-      # По умолчанию агент ходит только на мок. Для настоящего сайта задай в .env оба значения
-      # (см. .env.example); потолок 50 RPS для не-мока зашит в код (shared.config.rps_ceiling).
-      TARGET_BASE_URL: ${TARGET_BASE_URL:-http://mock:8001}
-      ALLOWED_TARGET_HOSTS: ${ALLOWED_TARGET_HOSTS:-mock}
-      DOWNLOAD_MAX_HEIGHT: ${DOWNLOAD_MAX_HEIGHT:-1080}
     volumes:
-      - agent-data:/data
-    depends_on:
-      coordinator:
-        condition: service_healthy
-      mock:
-        condition: service_healthy
+      - worker-01-data:/data
+
+  worker-02:
+    <<: *agent
+    cpus: 1
+    mem_limit: 512m
+    environment:
+      <<: *agent-env
+      WORKER_NAME: worker-02
+      TARGET_BASE_URL: ${TARGET_BASE_URL:-http://mock:8102}
+      THREADS: 32
+    volumes:
+      - worker-02-data:/data
+
+  worker-03:
+    <<: *agent
+    cpus: 2
+    mem_limit: 1g
+    environment:
+      <<: *agent-env
+      WORKER_NAME: worker-03
+      TARGET_BASE_URL: ${TARGET_BASE_URL:-http://mock:8103}
+      THREADS: 64
+    # Хранилище в памяти на 500 МБ: для проверки «кончилось место» (5.30); mode даёт писать не-root агенту
+    tmpfs:
+      - /data:size=500m,mode=1777
 
 volumes:
   postgres-data:
-  agent-data:
+  worker-01-data:
+  worker-02-data:
