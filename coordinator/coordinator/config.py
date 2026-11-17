@@ -65,6 +65,11 @@ class Settings(BaseSettings):
     aggregator_enabled: bool = True
     aggregator_interval_s: float = Field(default=2.0, gt=0)
 
+    # Снимки ресурсов агентов в worker_metrics (6.17)
+    metrics_enabled: bool = True
+    metrics_interval_s: float = Field(default=30.0, gt=0)
+    metrics_retention_days: int = Field(default=7, ge=1)
+
     @property
     def min_free_bytes(self) -> int:
         return self.min_free_space_mb * 1024 * 1024

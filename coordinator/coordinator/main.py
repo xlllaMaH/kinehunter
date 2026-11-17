@@ -9,6 +9,7 @@ from fastapi import FastAPI
 from coordinator.api import errors, health, jobs, stream, worker_admin, workers
 from coordinator.background.aggregator import aggregator_loop
 from coordinator.background.lifecycle import lifecycle_loop
+from coordinator.background.metrics import metrics_loop
 from coordinator.background.producer import producer_loop
 from coordinator.background.reaper import reaper_loop
 from coordinator.config import Settings, get_settings
@@ -38,6 +39,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             background.append(asyncio.create_task(lifecycle_loop(factory, cfg, stop)))
         if cfg.aggregator_enabled:
             background.append(asyncio.create_task(aggregator_loop(factory, redis, cfg, stop)))
+        if cfg.metrics_enabled:
+            background.append(asyncio.create_task(metrics_loop(factory, redis, cfg, stop)))
         try:
             yield
         finally:
