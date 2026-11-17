@@ -16,6 +16,8 @@ from argon2.exceptions import InvalidHashError, VerificationError
 from coordinator.config import Settings
 
 ACCESS_COOKIE = "access_token"
+CSRF_COOKIE = "csrf_token"
+CSRF_HEADER = "X-CSRF-Token"
 JWT_ALGORITHM = "HS256"
 MIN_SECRET_LENGTH = 32
 
@@ -32,6 +34,7 @@ class TokenError(Exception):
 class TokenClaims:
     user_id: int
     expires_at: int
+    csrf: str
 
 
 def hash_password(password: str) -> str:
@@ -62,7 +65,14 @@ def secret_of(settings: Settings) -> str | None:
     return None if secret is None else secret.get_secret_value()
 
 
-def create_token(settings: Settings, user_id: int, *, now: float | None = None) -> str:
+def new_csrf_token() -> str:
+    """Случайный CSRF-токен: попадает и в подписанный токен входа, и в cookie для страницы."""
+    return secrets.token_urlsafe(24)
+
+
+def create_token(
+    settings: Settings, user_id: int, *, csrf: str | None = None, now: float | None = None
+) -> str:
     secret = secret_of(settings)
     if secret is None:
         raise RuntimeError("JWT_SECRET is not configured")
@@ -72,6 +82,7 @@ def create_token(settings: Settings, user_id: int, *, now: float | None = None) 
         "iat": issued,
         "exp": issued + settings.jwt_ttl_s,
         "jti": secrets.token_urlsafe(8),
+        "csrf": csrf or new_csrf_token(),
     }
     return jwt.encode(payload, secret, algorithm=JWT_ALGORITHM)
 
@@ -86,8 +97,10 @@ def read_token(settings: Settings, token: str) -> TokenClaims:
             token,
             secret,
             algorithms=[JWT_ALGORITHM],
-            options={"require": ["exp", "iat", "sub"]},
+            options={"require": ["exp", "iat", "sub", "csrf"]},
         )
-        return TokenClaims(user_id=int(data["sub"]), expires_at=int(data["exp"]))
+        return TokenClaims(
+            user_id=int(data["sub"]), expires_at=int(data["exp"]), csrf=str(data["csrf"])
+        )
     except (jwt.PyJWTError, ValueError, TypeError) as exc:
         raise TokenError("invalid token") from exc

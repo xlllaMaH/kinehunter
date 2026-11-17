@@ -18,6 +18,7 @@ class AuthUser:
     id: int
     username: str
     roles: frozenset[RoleName]
+    csrf: str = ""  # токен защиты от CSRF из токена входа
 
 
 def best_rank(roles: Iterable[RoleName]) -> int:

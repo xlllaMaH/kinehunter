@@ -42,12 +42,22 @@ async def _count_failure(redis: Redis, key: str, lockout_s: int) -> None:
         logger.warning("login: cannot count the failure: %s", type(exc).__name__)
 
 
-def set_login_cookie(response: Response, settings: Settings, token: str) -> None:
+def set_login_cookie(response: Response, settings: Settings, token: str, csrf: str) -> None:
     response.set_cookie(
         auth.ACCESS_COOKIE,
         token,
         max_age=settings.jwt_ttl_s,
         httponly=True,  # скрипт страницы токен не прочтёт
+        secure=settings.cookie_secure,
+        samesite="strict",
+        path="/",
+    )
+    # CSRF-токен страница читает сама и присылает в заголовке X-CSRF-Token (двойная отправка)
+    response.set_cookie(
+        auth.CSRF_COOKIE,
+        csrf,
+        max_age=settings.jwt_ttl_s,
+        httponly=False,
         secure=settings.cookie_secure,
         samesite="strict",
         path="/",
@@ -88,18 +98,29 @@ async def login(
         logger.warning("login: cannot reset the failure counter: %s", type(exc).__name__)
     loaded = await load_user(session, user.id)
     assert loaded is not None
-    set_login_cookie(response, settings, auth.create_token(settings, user.id))
+    csrf = auth.new_csrf_token()
+    set_login_cookie(response, settings, auth.create_token(settings, user.id, csrf=csrf), csrf)
     return UserOut(
-        id=loaded.id, username=loaded.username, roles=sorted(r.value for r in loaded.roles)
+        id=loaded.id,
+        username=loaded.username,
+        roles=sorted(r.value for r in loaded.roles),
+        csrf_token=csrf,
     )
 
 
 @router.post("/logout", status_code=204)
-async def logout(response: Response) -> None:
-    """Выход: cookie стирается. Сам токен короткоживущий и отдельно не отзывается."""
+async def logout(response: Response, _: CurrentUser) -> None:
+    """Выход: cookie стирается (нужен вход и CSRF-токен). Токен короткоживущий и отдельно не
+    отзывается."""
     response.delete_cookie(auth.ACCESS_COOKIE, path="/")
+    response.delete_cookie(auth.CSRF_COOKIE, path="/")
 
 
 @router.get("/me", response_model=UserOut)
 async def me(user: CurrentUser) -> UserOut:
-    return UserOut(id=user.id, username=user.username, roles=sorted(r.value for r in user.roles))
+    return UserOut(
+        id=user.id,
+        username=user.username,
+        roles=sorted(r.value for r in user.roles),
+        csrf_token=user.csrf,
+    )

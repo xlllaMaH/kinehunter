@@ -151,7 +151,9 @@ async def test_a_user_disabled_after_login_is_locked_out_at_once(api: Api) -> No
 async def test_logout_clears_the_cookie(api: Api) -> None:
     await make_user(api, "login-out")
     await login(api, "login-out")
-    response = await api.client.post("/api/auth/logout")
+    response = await api.client.post(
+        "/api/auth/logout", headers={"X-CSRF-Token": api.client.cookies["csrf_token"]}
+    )
     assert response.status_code == 204
     assert "access_token=" in response.headers["set-cookie"]
     assert (await api.client.get("/api/auth/me")).status_code == 401

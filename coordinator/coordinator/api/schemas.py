@@ -168,3 +168,5 @@ class UserOut(ApiModel):
     id: int
     username: str
     roles: list[str]
+    # токен для заголовка X-CSRF-Token на изменяющих запросах (тот же лежит в cookie csrf_token)
+    csrf_token: str

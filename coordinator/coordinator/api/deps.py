@@ -13,7 +13,7 @@ from coordinator.db.models import Role, User, UserRole, Worker
 from coordinator.db.repo import workers
 from coordinator.db.session import get_session
 from coordinator.domain.auth import AuthUser
-from coordinator.security import hash_token, token_matches, worker_id_from_token
+from coordinator.security import hash_token, secrets_match, token_matches, worker_id_from_token
 
 # Одна сессия и одна транзакция на запрос: коммит при успехе, откат при исключении
 SessionDep = Annotated[AsyncSession, Depends(get_session)]
@@ -83,7 +83,7 @@ async def current_worker(
 CurrentWorker = Annotated[Worker, Depends(current_worker)]
 
 
-async def load_user(session: AsyncSession, user_id: int) -> AuthUser | None:
+async def load_user(session: AsyncSession, user_id: int, csrf: str = "") -> AuthUser | None:
     """Активный пользователь и его роли из базы (права проверяются по базе, не по токену)."""
     user = await session.get(User, user_id)
     if user is None or not user.is_active:
@@ -93,7 +93,27 @@ async def load_user(session: AsyncSession, user_id: int) -> AuthUser | None:
         .join(UserRole, UserRole.role_id == Role.id)
         .where(UserRole.user_id == user_id)
     )
-    return AuthUser(id=user.id, username=user.username, roles=frozenset(roles))
+    return AuthUser(id=user.id, username=user.username, roles=frozenset(roles), csrf=csrf)
+
+
+SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
+
+
+def check_csrf(request: Request, claims: auth.TokenClaims) -> None:
+    """Двойная отправка: на изменяющем запросе заголовок X-CSRF-Token должен совпасть и с cookie
+    csrf_token, и со значением внутри подписанного токена входа. Чужая страница cookie прочитать
+    не может, поэтому не может и подставить заголовок."""
+    if request.method in SAFE_METHODS:
+        return
+    header = request.headers.get(auth.CSRF_HEADER)
+    cookie = request.cookies.get(auth.CSRF_COOKIE)
+    if (
+        not header
+        or not cookie
+        or not secrets_match(header, cookie)
+        or not secrets_match(header, claims.csrf)
+    ):
+        raise ApiError(403, "csrf_failed", "missing or invalid CSRF token")
 
 
 async def current_user(
@@ -112,9 +132,10 @@ async def current_user(
         claims = auth.read_token(settings, access_token)
     except auth.TokenError as exc:
         raise ApiError(401, "not_authenticated", "login required") from exc
-    user = await load_user(session, claims.user_id)
+    user = await load_user(session, claims.user_id, claims.csrf)
     if user is None:
         raise ApiError(401, "not_authenticated", "login required")
+    check_csrf(request, claims)
     return user
 
 
