@@ -290,8 +290,25 @@ services:
       timeout: 3s
       retries: 6
 
+  # Loki (8.05): логи, хранение 7 суток (компактор удаляет старое), телеметрия выключена. Порт 3100
+  # только внутри сети. Место ограничено временем хранения и потолком приёма (deploy/loki/loki.yml),
+  # прямого лимита в гигабайтах у Loki нет.
+  loki:
+    image: grafana/loki:3.7.10@sha256:b43c257ccfc925d4a50b8717cac61a3b51df8c48d01847936057e5c4075a24a7
+    profiles: [observability]
+    command: ["-config.file=/etc/loki/loki.yml", "-target=all"]
+    mem_limit: 512m
+    expose:
+      - "3100"
+    volumes:
+      - ./deploy/loki/loki.yml:/etc/loki/loki.yml:ro
+      - loki-data:/loki
+    # В образе нет ни shell, ни wget: проверки здоровья изнутри нет. Готовность: GET /ready (после
+    # старта до минуты-двух Loki отвечает 503, потом ready).
+
 volumes:
   postgres-data:
   worker-01-data:
   worker-02-data:
   prometheus-data:
+  loki-data:
