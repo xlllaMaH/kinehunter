@@ -6,7 +6,7 @@ from contextlib import asynccontextmanager, suppress
 
 from fastapi import FastAPI
 
-from coordinator.api import errors, health, jobs, worker_admin, workers
+from coordinator.api import errors, health, jobs, stream, worker_admin, workers
 from coordinator.background.aggregator import aggregator_loop
 from coordinator.background.lifecycle import lifecycle_loop
 from coordinator.background.producer import producer_loop
@@ -52,6 +52,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     errors.install(application)
     application.include_router(health.router)
     application.include_router(jobs.router)
+    application.include_router(stream.router)
     application.include_router(worker_admin.router)
     application.include_router(workers.router)
     application.include_router(workers.agent_router)
