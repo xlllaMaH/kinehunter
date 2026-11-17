@@ -267,7 +267,31 @@ services:
     <<: *node-exporter
     volumes: []
 
+  # Prometheus (8.04): метрики координатора, агентов и node_exporter, хранение 7 суток и не более
+  # 5 ГБ на диске (что наступит раньше). Наружу только на 127.0.0.1 для проверки запросов.
+  prometheus:
+    image: prom/prometheus:v3.16.0@sha256:e04987641b57704f408e31f6373ba4138ecf27cb4a165d24aabb6c38fddd0f06
+    profiles: [observability]
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=7d
+      - --storage.tsdb.retention.size=5GB
+    mem_limit: 512m
+    ports:
+      - "127.0.0.1:${PROMETHEUS_PORT:-9090}:9090"
+    volumes:
+      - ./deploy/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./deploy/prometheus/rules:/etc/prometheus/rules:ro
+      - prometheus-data:/prometheus
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:9090/-/healthy"]
+      interval: 10s
+      timeout: 3s
+      retries: 6
+
 volumes:
   postgres-data:
   worker-01-data:
   worker-02-data:
+  prometheus-data:

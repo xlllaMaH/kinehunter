@@ -1,7 +1,7 @@
 SHELL := bash
 .DEFAULT_GOAL := help
 
-.PHONY: help install up up-real down logs lint lint-py lint-front fmt test test-py test-front front-install front-build front-dev api-gen migrate seed e2e e2e2 stop-worker-02 start-worker-02 certs certs-renew
+.PHONY: help install up up-real up-obs up-real-obs down logs lint lint-py lint-front fmt test test-py test-front front-install front-build front-dev api-gen migrate seed e2e e2e2 stop-worker-02 start-worker-02 certs certs-renew
 
 help: ## Показать список команд
 	@grep -E '^[a-z0-9-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  make %-16s %s\n", $$1, $$2}'
@@ -30,8 +30,16 @@ up-real: .env deploy/certs/server.crt ## Поднять стенд против 
 	docker compose -f docker-compose.yml -f docker-compose.real.yml up -d --wait
 	docker compose wait migrate
 
+up-obs: .env deploy/certs/server.crt ## Стенд с метриками, логами и дашбордами (профиль observability: Prometheus, Loki, Alloy, Grafana)
+	docker compose --profile observability up -d --wait
+	docker compose wait migrate
+
+up-real-obs: .env deploy/certs/server.crt ## То же на настоящем kinescope.io (up-real + профиль observability)
+	docker compose -f docker-compose.yml -f docker-compose.real.yml --profile observability up -d --wait
+	docker compose wait migrate
+
 down: ## Остановить стенд (данные БД сохраняются)
-	docker compose down
+	docker compose --profile observability down
 
 logs: ## Логи сервисов (Ctrl+C — выйти)
 	docker compose logs -f --tail=100
