@@ -1,48 +1,40 @@
-import { AppShell, Burger, Group, NavLink, Text, Title } from "@mantine/core";
-import { useDisclosure } from "@mantine/hooks";
-import { NavLink as RouterLink, Route, Routes } from "react-router-dom";
+import { Alert, Button, Center, Loader, Stack } from "@mantine/core";
 
-import { NAV_ITEMS } from "./nav";
-import { Placeholder } from "./pages/Placeholder";
+import { AuthProvider, useAuth } from "./auth/AuthContext";
+import { Shell } from "./layout/Shell";
+import { LoginPage } from "./pages/LoginPage";
+
+// Пока сессии нет, видно только экран входа. Всё остальное открывается после проверки /api/auth/me.
+function Gate() {
+  const { state, reload } = useAuth();
+
+  if (state.status === "loading") {
+    return (
+      <Center mih="100vh">
+        <Loader aria-label="Загрузка" />
+      </Center>
+    );
+  }
+  if (state.status === "error") {
+    return (
+      <Center mih="100vh" p="md">
+        <Stack align="center">
+          <Alert color="red" role="alert">
+            {state.message}
+          </Alert>
+          <Button onClick={reload}>Повторить</Button>
+        </Stack>
+      </Center>
+    );
+  }
+  if (state.status === "anon") return <LoginPage />;
+  return <Shell />;
+}
 
 export function App() {
-  const [opened, { toggle, close }] = useDisclosure();
-
   return (
-    <AppShell
-      header={{ height: 56 }}
-      navbar={{ width: 220, breakpoint: "sm", collapsed: { mobile: !opened } }}
-      padding="md"
-    >
-      <AppShell.Header>
-        <Group h="100%" px="md" justify="space-between">
-          <Group>
-            <Burger opened={opened} onClick={toggle} hiddenFrom="sm" size="sm" aria-label="Меню" />
-            <Title order={4}>Поиск и скачивание видео</Title>
-          </Group>
-        </Group>
-      </AppShell.Header>
-
-      <AppShell.Navbar p="xs">
-        {NAV_ITEMS.map((item) => (
-          <NavLink
-            key={item.path}
-            component={RouterLink}
-            to={item.path}
-            label={item.label}
-            onClick={close}
-          />
-        ))}
-      </AppShell.Navbar>
-
-      <AppShell.Main>
-        <Routes>
-          {NAV_ITEMS.map((item) => (
-            <Route key={item.path} path={item.path} element={<Placeholder title={item.label} />} />
-          ))}
-          <Route path="*" element={<Text>Страница не найдена</Text>} />
-        </Routes>
-      </AppShell.Main>
-    </AppShell>
+    <AuthProvider>
+      <Gate />
+    </AuthProvider>
   );
 }

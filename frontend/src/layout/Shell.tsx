@@ -1,0 +1,99 @@
+import {
+  ActionIcon,
+  AppShell,
+  Badge,
+  Burger,
+  Button,
+  Group,
+  NavLink,
+  Text,
+  Title,
+  useMantineColorScheme,
+} from "@mantine/core";
+import { useDisclosure } from "@mantine/hooks";
+import { NavLink as RouterLink, Route, Routes } from "react-router-dom";
+
+import { useAuth } from "../auth/AuthContext";
+import { ROLE_LABELS } from "../auth/roles";
+import { NAV_ITEMS } from "../nav";
+import { Placeholder } from "../pages/Placeholder";
+
+const SCHEMES = ["auto", "light", "dark"] as const;
+const SCHEME_ICON = { auto: "◐", light: "☀", dark: "☾" } as const;
+const SCHEME_NAME = { auto: "как в системе", light: "светлая", dark: "тёмная" } as const;
+
+function ColorSchemeToggle() {
+  const { colorScheme, setColorScheme } = useMantineColorScheme();
+  const next = SCHEMES[(SCHEMES.indexOf(colorScheme) + 1) % SCHEMES.length] ?? "auto";
+  return (
+    <ActionIcon
+      variant="subtle"
+      size="lg"
+      onClick={() => setColorScheme(next)}
+      aria-label={`Тема: ${SCHEME_NAME[colorScheme]}. Переключить`}
+      title={`Тема: ${SCHEME_NAME[colorScheme]}`}
+    >
+      {SCHEME_ICON[colorScheme]}
+    </ActionIcon>
+  );
+}
+
+export function Shell() {
+  const [opened, { toggle, close }] = useDisclosure();
+  const { user, role, can, logout } = useAuth();
+  const items = NAV_ITEMS.filter((item) => !item.adminOnly || can("admin"));
+
+  return (
+    <AppShell
+      header={{ height: 56 }}
+      navbar={{ width: 220, breakpoint: "sm", collapsed: { mobile: !opened } }}
+      padding="md"
+    >
+      <AppShell.Header>
+        <Group h="100%" px="md" justify="space-between" wrap="nowrap">
+          <Group wrap="nowrap">
+            <Burger opened={opened} onClick={toggle} hiddenFrom="sm" size="sm" aria-label="Меню" />
+            <Title order={4} lineClamp={1}>
+              Поиск и скачивание видео
+            </Title>
+          </Group>
+          <Group gap="xs" wrap="nowrap">
+            <ColorSchemeToggle />
+            <Text size="sm" visibleFrom="xs">
+              {user?.username}
+            </Text>
+            {role && (
+              <Badge variant="light" visibleFrom="xs">
+                {ROLE_LABELS[role]}
+              </Badge>
+            )}
+            <Button variant="default" size="xs" onClick={() => void logout()}>
+              Выйти
+            </Button>
+          </Group>
+        </Group>
+      </AppShell.Header>
+
+      <AppShell.Navbar p="xs">
+        {items.map((item) => (
+          <NavLink
+            key={item.path}
+            component={RouterLink}
+            to={item.path}
+            label={item.label}
+            onClick={close}
+          />
+        ))}
+      </AppShell.Navbar>
+
+      <AppShell.Main>
+        <Routes>
+          {items.map((item) => (
+            <Route key={item.path} path={item.path} element={<Placeholder title={item.label} />} />
+          ))}
+          <Route path="*" element={<Text>Страница не найдена</Text>} />
+        </Routes>
+      </AppShell.Main>
+    </AppShell>
+  );
+}
