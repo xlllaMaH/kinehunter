@@ -19,6 +19,7 @@ import { NAV_ITEMS } from "../nav";
 import { DashboardPage } from "../pages/DashboardPage";
 import { JobDetailPage } from "../pages/JobDetailPage";
 import { JobsPage } from "../pages/JobsPage";
+import { ResultsPage } from "../pages/ResultsPage";
 import { WorkersPage } from "../pages/WorkersPage";
 import { Placeholder } from "../pages/Placeholder";
 import { LiveBadge } from "../stream/LiveBadge";
@@ -96,10 +97,11 @@ export function Shell() {
         <Routes>
           <Route path="/" element={<DashboardPage />} />
           <Route path="/workers" element={<WorkersPage />} />
+          <Route path="/results" element={<ResultsPage />} />
           <Route path="/jobs" element={<JobsPage />} />
           <Route path="/jobs/:id" element={<JobDetailPage />} />
           {items
-            .filter((item) => !["/", "/jobs", "/workers"].includes(item.path))
+            .filter((item) => !["/", "/jobs", "/workers", "/results"].includes(item.path))
             .map((item) => (
               <Route key={item.path} path={item.path} element={<Placeholder title={item.label} />} />
             ))}

@@ -9,6 +9,7 @@ import { JobControls } from "../jobs/JobControls";
 import { LimitsForm } from "../jobs/LimitsForm";
 import { useJob } from "../jobs/queries";
 import type { JobDetail } from "../jobs/queries";
+import { ResultsView } from "../results/ResultsView";
 import { useStream } from "../stream/StreamContext";
 import { Placeholder } from "./Placeholder";
 
@@ -144,7 +145,7 @@ export function JobDetailPage() {
           <Overview job={job} />
         </Tabs.Panel>
         <Tabs.Panel value="results" pt="md">
-          <Placeholder title="Результаты" />
+          <ResultsView jobId={job.id} jobStatus={status} />
         </Tabs.Panel>
         <Tabs.Panel value="events" pt="md">
           <Placeholder title="События" />
