@@ -1,0 +1,130 @@
+# Тесты правил тревог (8.11): подставные ряды, ожидаемые тревоги. Запуск: `make check-alerts`.
+rule_files:
+  - ../rules/alerts.yml
+
+evaluation_interval: 15s
+
+tests:
+  - name: агент пропал, потом вернулся
+    interval: 15s
+    input_series:
+      - series: 'vd_worker_heartbeat_age_seconds{worker="worker-01"}'
+        values: "5 5 40 80 120 160 200 5 5"
+    alert_rule_test:
+      - eval_time: 30s
+        alertname: AgentNoHeartbeat
+        exp_alerts: []
+      - eval_time: 90s
+        alertname: AgentNoHeartbeat
+        exp_alerts:
+          - exp_labels: {severity: critical, worker: worker-01}
+            exp_annotations:
+              summary: "Агент worker-01 не шлёт heartbeat"
+              description: "Последний heartbeat 3m 20s назад (норма раз в 5 секунд)."
+      - eval_time: 2m
+        alertname: AgentNoHeartbeat
+        exp_alerts: []
+
+  - name: мало места у одного агента из двух
+    interval: 1m
+    input_series:
+      - series: 'vd_agent_disk_free_bytes{worker="worker-01"}'
+        values: "50 50 50 50 50"
+      - series: 'vd_agent_disk_total_bytes{worker="worker-01"}'
+        values: "1000 1000 1000 1000 1000"
+      - series: 'vd_agent_disk_free_bytes{worker="worker-02"}'
+        values: "900 900 900 900 900"
+      - series: 'vd_agent_disk_total_bytes{worker="worker-02"}'
+        values: "1000 1000 1000 1000 1000"
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: AgentLowDisk
+        exp_alerts:
+          - exp_labels: {severity: warning, worker: worker-01}
+            exp_annotations:
+              summary: "У агента worker-01 мало места"
+              description: "Свободно 5% его места; ниже порога агент перестаёт брать блоки."
+
+  - name: много 429
+    interval: 1m
+    input_series:
+      - series: 'vd_agent_target_requests_total{worker="worker-03",status="429"}'
+        values: "0+10x15"
+      - series: 'vd_agent_target_requests_total{worker="worker-03",status="200"}'
+        values: "0+90x15"
+    alert_rule_test:
+      - eval_time: 12m
+        alertname: TargetManyThrottles
+        exp_alerts:
+          - exp_labels: {severity: warning, worker: worker-03}
+            exp_annotations:
+              summary: "Сайт часто отвечает 429 агенту worker-03"
+              description: "Доля 429 среди запросов 10%; агент сам снижает темп, но стоит проверить лимиты."
+
+  - name: задание стоит
+    interval: 1m
+    input_series:
+      - series: 'vd_jobs{status="running"}'
+        values: "1+0x12"
+      - series: "vd_ids_per_second"
+        values: "0+0x12"
+      - series: "vd_bytes_per_second"
+        values: "0+0x12"
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: JobStalled
+        exp_alerts: []
+      - eval_time: 8m
+        alertname: JobStalled
+        exp_alerts:
+          - exp_labels: {severity: critical}
+            exp_annotations:
+              summary: "Задание идёт, а работа не движется"
+              description: "Нет ни проверки id, ни скачивания 5 минут: свободных агентов нет или они ждут."
+
+  - name: скачивание идёт, значит задание не стоит
+    interval: 1m
+    input_series:
+      - series: 'vd_jobs{status="running"}'
+        values: "1+0x12"
+      - series: "vd_ids_per_second"
+        values: "0+0x12"
+      - series: "vd_bytes_per_second"
+        values: "5000000+0x12"
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: JobStalled
+        exp_alerts: []
+
+  - name: агенты на разных версиях
+    interval: 1m
+    input_series:
+      - series: 'vd_agent_info{worker="worker-01",version="0.1.0"}'
+        values: "1+0x10"
+      - series: 'vd_agent_info{worker="worker-02",version="0.2.0"}'
+        values: "1+0x10"
+    alert_rule_test:
+      - eval_time: 8m
+        alertname: AgentVersionMismatch
+        exp_alerts:
+          - exp_labels: {severity: warning}
+            exp_annotations:
+              summary: "Агенты работают на разных версиях"
+              description: "Версий в работе: 2. После обновления все агенты должны быть на одной."
+
+  - name: падение скорости
+    interval: 1m
+    input_series:
+      - series: "vd_ids_per_second"
+        values: "100+0x40 10+0x20"
+    alert_rule_test:
+      - eval_time: 38m
+        alertname: JobSpeedDrop
+        exp_alerts: []
+      - eval_time: 50m
+        alertname: JobSpeedDrop
+        exp_alerts:
+          - exp_labels: {severity: warning}
+            exp_annotations:
+              summary: "Скорость проверки упала"
+              description: "Сейчас 10.0 id/с, это меньше 30% от обычной за последние полчаса."

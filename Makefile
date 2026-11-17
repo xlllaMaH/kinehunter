@@ -1,7 +1,7 @@
 SHELL := bash
 .DEFAULT_GOAL := help
 
-.PHONY: help install up up-real up-obs up-real-obs down logs lint lint-py lint-front fmt test test-py test-front front-install front-build front-dev api-gen migrate seed e2e e2e2 stop-worker-02 start-worker-02 certs certs-renew
+.PHONY: help install up up-real up-obs up-real-obs check-alerts down logs lint lint-py lint-front fmt test test-py test-front front-install front-build front-dev api-gen migrate seed e2e e2e2 stop-worker-02 start-worker-02 certs certs-renew
 
 help: ## Показать список команд
 	@grep -E '^[a-z0-9-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  make %-16s %s\n", $$1, $$2}'
@@ -39,6 +39,9 @@ up-real-obs: .env deploy/certs/server.crt ## То же на настоящем k
 	@grep -qE '^GRAFANA_ADMIN_PASSWORD=.{8,}' .env || { echo 'Добавь в .env строку GRAFANA_ADMIN_PASSWORD=<пароль не короче 8 символов> (вход в Grafana)'; exit 1; }
 	docker compose -f docker-compose.yml -f docker-compose.real.yml --profile observability up -d --wait
 	docker compose wait migrate
+
+check-alerts: ## Проверить правила тревог Prometheus и их тесты (promtool из образа Prometheus)
+	docker compose --profile observability run --rm --no-deps --entrypoint sh -v "$(CURDIR)/deploy/prometheus:/p:ro" prometheus -c "promtool check rules /p/rules/alerts.yml && cd /p/tests && promtool test rules alerts_test.yml"
 
 down: ## Остановить стенд (данные БД сохраняются)
 	docker compose --profile observability down
