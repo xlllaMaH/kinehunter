@@ -527,7 +527,7 @@ SIGTERM: перестать брать новое, отправить после
 **Агенты**
 
 - [x] **6.12** `GET /api/workers`, `PATCH /api/workers/{id}`
-- [ ] **6.13** `POST` / `DELETE /api/jobs/{id}/workers/{wid}`: агент на ходу
+- [x] **6.13** `POST` / `DELETE /api/jobs/{id}/workers/{wid}`: агент на ходу
 - [ ] **6.14** `POST /api/workers/{id}/rotate-token`: новый токен, старый живёт ещё один heartbeat
 
 **Live-данные**

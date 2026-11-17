@@ -25,6 +25,7 @@ from coordinator.api.schemas import (
     JobPatchRequest,
     JobProgress,
     JobWorkerOut,
+    JobWorkerRequest,
     RetryOut,
 )
 from coordinator.db.models import Job, JobWorker
@@ -319,3 +320,39 @@ async def list_events(
         limit=limit,
         offset=offset,
     )
+
+
+@router.post("/{job_id}/workers/{worker_id}", response_model=JobDetail)
+async def assign_worker(
+    job_id: int, worker_id: int, session: SessionDep, body: JobWorkerRequest | None = None
+) -> JobDetail:
+    """Подключает агента к заданию на ходу (или меняет его потоки в задании).
+
+    Пока агентов не подключено, блоки берут все; с первым подключённым задание становится
+    закрытым: блоки получают только подключённые агенты.
+    """
+    try:
+        await jobs_service.assign_worker(
+            session, job_id, worker_id, threads=None if body is None else body.threads
+        )
+        job = await jobs_service.get_for_update(session, job_id)
+    except jobs_service.JobNotFoundError as exc:
+        raise ApiError(404, "job_not_found", str(exc)) from exc
+    except JobValidationError as exc:
+        raise ApiError(422, "invalid_job", str(exc)) from exc
+    except jobs_service.JobConflictError as exc:
+        raise _conflict(exc) from exc
+    return await job_detail(session, job)
+
+
+@router.delete("/{job_id}/workers/{worker_id}", response_model=JobDetail)
+async def unassign_worker(job_id: int, worker_id: int, session: SessionDep) -> JobDetail:
+    """Снимает агента с задания на ходу: его блок этого задания он бросит по команде cancel."""
+    try:
+        job = await jobs_service.get_for_update(session, job_id)
+        await jobs_service.unassign_worker(session, job_id, worker_id)
+    except (jobs_service.JobNotFoundError, jobs_service.WorkerNotAssignedError) as exc:
+        raise ApiError(404, "not_found", str(exc)) from exc
+    except jobs_service.JobConflictError as exc:
+        raise _conflict(exc) from exc
+    return await job_detail(session, job)

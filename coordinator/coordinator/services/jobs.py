@@ -535,6 +535,81 @@ async def retry_failed(
     return RetryResult(items_reset, created, len(reset_chunks), skipped)
 
 
+class WorkerNotAssignedError(LookupError):
+    """Агента нет в списке агентов задания (404)."""
+
+
+async def assign_worker(
+    session: AsyncSession,
+    job_id: int,
+    worker_id: int,
+    *,
+    threads: int | None = None,
+    user_id: int | None = None,
+) -> JobWorker:
+    """Подключает агента к заданию или меняет его потоки в этом задании.
+
+    Пока у задания нет ни одного подключённого агента, блоки берут все. Первый подключённый агент
+    делает задание закрытым: дальше блоки получают только подключённые.
+    """
+    job = await get_for_update(session, job_id)
+    if job.status in _LOCKED:
+        raise JobConflictError(f"job is {job.status.value}, its workers cannot be changed")
+    if threads is not None and not 1 <= threads <= MAX_THREADS:
+        raise JobValidationError(f"threads must be between 1 and {MAX_THREADS}")
+    if await session.get(Worker, worker_id) is None:
+        raise JobValidationError(f"unknown workers: [{worker_id}]")
+    link = await session.scalar(
+        select(JobWorker).where(JobWorker.job_id == job_id, JobWorker.worker_id == worker_id)
+    )
+    if link is None:
+        link = JobWorker(job_id=job_id, worker_id=worker_id, threads=threads)
+        session.add(link)
+    else:
+        link.threads = threads
+    await session.flush()
+    await events.record(
+        session,
+        operation="job.worker_assigned",
+        result=OperationResult.SUCCESS,
+        job_id=job_id,
+        worker_id=worker_id,
+        details={"threads": threads, "user_id": user_id},
+    )
+    return link
+
+
+async def unassign_worker(
+    session: AsyncSession, job_id: int, worker_id: int, *, user_id: int | None = None
+) -> None:
+    """Снимает агента с задания. Его блок этого задания агент бросит по cancel в heartbeat.
+
+    Последнего агента снять нельзя: пустой список означает «открыто всем», и задание
+    неожиданно ушло бы всем агентам. Чтобы открыть задание всем, остановите его и создайте заново.
+    """
+    job = await get_for_update(session, job_id)
+    if job.status in _LOCKED:
+        raise JobConflictError(f"job is {job.status.value}, its workers cannot be changed")
+    links = list(await session.scalars(select(JobWorker).where(JobWorker.job_id == job_id)))
+    link = next((x for x in links if x.worker_id == worker_id), None)
+    if link is None:
+        raise WorkerNotAssignedError(f"worker {worker_id} is not assigned to job {job_id}")
+    if len(links) == 1:
+        raise JobConflictError(
+            "this is the last worker of the job: removing it would open the job to all workers"
+        )
+    await session.delete(link)
+    await session.flush()
+    await events.record(
+        session,
+        operation="job.worker_removed",
+        result=OperationResult.SUCCESS,
+        job_id=job_id,
+        worker_id=worker_id,
+        details={"user_id": user_id},
+    )
+
+
 # У этих заданий лимиты уже не имеют смысла
 _LOCKED = frozenset({JobStatus.COMPLETED, JobStatus.FAILED})
 
@@ -607,6 +682,9 @@ async def worker_settings(session: AsyncSession, worker: Worker) -> tuple[int, f
 
 
 __all__ = [
+    "WorkerNotAssignedError",
+    "assign_worker",
+    "unassign_worker",
     "MAX_RETRY_ITEMS",
     "RetryResult",
     "retry_failed",

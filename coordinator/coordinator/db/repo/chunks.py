@@ -297,14 +297,17 @@ _CANCELLING_JOBS = (JobStatus.STOPPING, JobStatus.STOPPED, JobStatus.FAILED)
 
 
 async def has_blocks_to_cancel(session: AsyncSession, worker_id: int) -> bool:
-    """У агента есть блок задания, которое останавливают или которое упало."""
+    """У агента есть блок задания, которое останавливают или упало, или его с задания сняли."""
+    # агент снят с задания, у которого есть список агентов: блок надо бросить
+    has_list = exists().where(JobWorker.job_id == Job.id)
+    in_list = exists().where(JobWorker.job_id == Job.id, JobWorker.worker_id == worker_id)
     found = await session.scalar(
         select(RangeChunk.id)
         .join(Job, Job.id == RangeChunk.job_id)
         .where(
             RangeChunk.leased_by == worker_id,
             RangeChunk.status == ChunkStatus.LEASED,
-            Job.status.in_(_CANCELLING_JOBS),
+            or_(Job.status.in_(_CANCELLING_JOBS), and_(has_list, ~in_list)),
         )
         .limit(1)
     )

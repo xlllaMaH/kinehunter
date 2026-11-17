@@ -147,3 +147,8 @@ class WorkerOut(ApiModel):
 class WorkerPatchRequest(ApiModel):
     threads: int | None = Field(default=None, gt=0, le=MAX_THREADS)
     enabled: bool | None = None  # false: отключить агента, true: вернуть
+
+
+class JobWorkerRequest(ApiModel):
+    # потоки агента в этом задании; без значения действуют общие
+    threads: int | None = Field(default=None, gt=0, le=MAX_THREADS)
