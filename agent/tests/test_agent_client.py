@@ -277,3 +277,21 @@ async def test_fail_carries_the_cancelled_flag_only_when_asked() -> None:
     first, second = rec.bodies()
     assert first["cancelled"] is False
     assert second["cancelled"] is True
+
+
+async def test_heartbeat_switches_to_the_new_token_after_a_rotation() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        body: dict[str, object] = {"rps_quota": 5, "threads": 4, "commands": []}
+        if request.headers["authorization"] == f"Bearer {TOKEN}":
+            body["new_token"] = "7.the-new-secret"
+        return httpx.Response(200, json=body)
+
+    client, recorder = registered(handler)
+    first = await client.heartbeat()
+    assert first.new_token == "7.the-new-secret"
+    assert "the-new-secret" not in repr(first)
+    await client.heartbeat()
+    assert [r.headers["authorization"] for r in recorder.requests] == [
+        f"Bearer {TOKEN}",
+        "Bearer 7.the-new-secret",
+    ]

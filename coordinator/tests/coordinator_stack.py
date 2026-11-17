@@ -99,15 +99,79 @@ async def session(migrated: Stack) -> AsyncIterator[AsyncSession]:
 
 
 ENROLLMENT_KEY = "test-enrollment-key"
+JWT_SECRET = "test-only-jwt-secret-0123456789abcdef0123456789"
+
+
+PASSWORD = "correct horse battery"
+ADMIN_USERNAME = "fixture-admin"
 
 
 @dataclass
 class Api:
-    """Настоящее приложение (lifespan, Postgres, Redis) и HTTP-клиент к нему."""
+    """Настоящее приложение (lifespan, Postgres, Redis) и HTTP-клиент к нему.
+
+    Клиент по умолчанию уже вошёл как администратор и шлёт CSRF-токен, поэтому тесты заданий и
+    агентов не думают про вход. Тесты входа и прав начинают с `anonymous(api)` или `sign_in`.
+    """
 
     client: httpx.AsyncClient
     app: FastAPI
     stack: Stack
+
+
+async def make_user(
+    api: Api, username: str, roles: tuple[str, ...] = ("viewer",), *, active: bool = True
+) -> int:
+    """Создаёт пользователя с паролем PASSWORD и ролями (справочник ролей заводится при этом)."""
+    from coordinator import auth
+
+    engine = create_engine(api.stack.database_url)
+    try:
+        async with engine.begin() as conn:
+            for role in ("viewer", "operator", "admin"):
+                await conn.execute(
+                    text("INSERT INTO roles (name) VALUES (:r) ON CONFLICT DO NOTHING"), {"r": role}
+                )
+            row = await conn.execute(
+                text(
+                    "INSERT INTO users (username, password_hash, is_active) "
+                    "VALUES (:u, :h, :a) ON CONFLICT (username) DO NOTHING RETURNING id"
+                ),
+                {"u": username, "h": auth.hash_password(PASSWORD), "a": active},
+            )
+            created = row.scalar()
+            if created is None:
+                created = await conn.scalar(
+                    text("SELECT id FROM users WHERE username = :u"), {"u": username}
+                )
+            for role in roles:
+                await conn.execute(
+                    text(
+                        "INSERT INTO user_roles (user_id, role_id) "
+                        "SELECT :u, id FROM roles WHERE name = :r ON CONFLICT DO NOTHING"
+                    ),
+                    {"u": created, "r": role},
+                )
+            return int(created)
+    finally:
+        await engine.dispose()
+
+
+def anonymous(api: Api) -> None:
+    """Выйти: убрать cookie и заголовок CSRF у тестового клиента."""
+    api.client.cookies.clear()
+    api.client.headers.pop("X-CSRF-Token", None)
+
+
+async def sign_in(api: Api, username: str, roles: tuple[str, ...]) -> None:
+    """Войти как пользователь с данными ролями (создаётся при необходимости)."""
+    await make_user(api, username, roles)
+    anonymous(api)
+    response = await api.client.post(
+        "/api/auth/login", json={"username": username, "password": PASSWORD}
+    )
+    assert response.status_code == 200, response.text
+    api.client.headers["X-CSRF-Token"] = response.json()["csrf_token"]
 
 
 @pytest.fixture
@@ -117,15 +181,23 @@ async def api(migrated: Stack) -> AsyncIterator[Api]:
         database_url=migrated.database_url,  # type: ignore[arg-type]
         redis_url=migrated.redis_url,  # type: ignore[arg-type]
         agent_enrollment_key=ENROLLMENT_KEY,  # type: ignore[arg-type]
+        jwt_secret=JWT_SECRET,  # type: ignore[arg-type]
+        cookie_secure=False,
+        configure_logs=False,
         reaper_enabled=False,
         producer_enabled=False,
+        aggregator_enabled=False,
+        metrics_enabled=False,
+        lifecycle_enabled=False,
     )
     app = create_app(settings)
     async with app.router.lifespan_context(app):
         await app.state.redis.flushdb()
         transport = httpx.ASGITransport(app=app)
         async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
-            yield Api(client=client, app=app, stack=migrated)
+            api_obj = Api(client=client, app=app, stack=migrated)
+            await sign_in(api_obj, ADMIN_USERNAME, ("admin",))
+            yield api_obj
 
 
 _keys = count(1)

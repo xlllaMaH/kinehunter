@@ -14,6 +14,7 @@ class AgentSettings(BaseSettings):
 
     worker_name: str = Field(min_length=1, max_length=100)
     coordinator_url: str
+    coordinator_ca_file: Path | None = None
     threads: int = Field(gt=0, le=1024)
     storage_path: Path
     enrollment_key: SecretStr = Field(validation_alias="AGENT_ENROLLMENT_KEY")

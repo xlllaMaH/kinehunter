@@ -21,6 +21,14 @@ class Settings(BaseSettings):
     min_free_space_mb: int = Field(default=1024, ge=0)
     lease_idle_wait_s: float = Field(default=5.0, gt=0)
     total_rps: float = Field(default=30.0, gt=0, le=HARD_MAX_RPS)
+    token_rotation_grace_s: float = Field(default=12.0, gt=0)
+    jwt_secret: SecretStr | None = None
+    jwt_ttl_s: int = Field(default=1800, gt=0)
+    cookie_secure: bool = True
+    login_max_failures: int = Field(default=5, ge=1)
+    login_lockout_s: int = Field(default=300, gt=0)
+    log_level: str = "INFO"
+    configure_logs: bool = True
     worker_state_ttl_s: int = Field(default=15, gt=0)
     reaper_enabled: bool = True
     reaper_interval_s: float = Field(default=5.0, gt=0)
@@ -33,6 +41,16 @@ class Settings(BaseSettings):
     producer_enabled: bool = True
     producer_interval_s: float = Field(default=5.0, gt=0)
     producer_reserve_per_agent: int = Field(default=2, ge=1)
+
+    lifecycle_enabled: bool = True
+    lifecycle_interval_s: float = Field(default=2.0, gt=0)
+
+    aggregator_enabled: bool = True
+    aggregator_interval_s: float = Field(default=2.0, gt=0)
+
+    metrics_enabled: bool = True
+    metrics_interval_s: float = Field(default=30.0, gt=0)
+    metrics_retention_days: int = Field(default=7, ge=1)
 
     @property
     def min_free_bytes(self) -> int:
@@ -48,6 +66,12 @@ class Settings(BaseSettings):
             raise ValueError("DATABASE_URL must start with postgresql+asyncpg://")
         if not self.redis_url.get_secret_value().startswith(("redis://", "rediss://")):
             raise ValueError("REDIS_URL must start with redis:// or rediss://")
+        if self.jwt_secret is not None:
+            secret = self.jwt_secret.get_secret_value()
+            if len(secret) < 32:
+                raise ValueError("JWT_SECRET must be at least 32 characters")
+            if secret.startswith("change-me"):
+                raise ValueError("JWT_SECRET is still the placeholder from .env.example")
         if (
             self.agent_enrollment_key is not None
             and not self.agent_enrollment_key.get_secret_value()

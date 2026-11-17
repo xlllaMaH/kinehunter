@@ -26,17 +26,20 @@ from shared.protocol import (
     RegisterResponse,
 )
 from shared.statuses import WorkerStatus
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from coordinator.api.deps import CurrentWorker, SessionDep
 from coordinator.api.errors import ApiError
 from coordinator.api.idempotency import IdempotentRoute
 from coordinator.config import Settings
+from coordinator.db.models import Worker
 from coordinator.db.repo import chunks, downloads, events, items, workers
 from coordinator.db.repo.chunks import CloseOutcome
 from coordinator.db.repo.downloads import ClaimOutcome, DoneOutcome
 from coordinator.domain.enums import EventLevel, OperationResult
 from coordinator.domain.rps import split_rps
-from coordinator.security import issue_token, secrets_match
+from coordinator.security import issue_token, secrets_match, token_matches
+from coordinator.services import jobs as jobs_service
 from coordinator.services import live
 
 router = APIRouter(prefix="/api/workers", tags=["workers"])
@@ -75,9 +78,30 @@ async def register(
     )
 
 
+async def _rotation_step(
+    request: Request, session: AsyncSession, worker: Worker, authorization: str | None
+) -> str | None:
+    """Ротация токена: новый токен отдаётся, пока агент подписывается прежним, и забывается,
+    когда агент перешёл на новый."""
+    if worker.prev_token_hash is None:
+        return None
+    redis = request.app.state.redis
+    scheme, _, supplied = (authorization or "").partition(" ")
+    on_new_token = scheme.lower() == "bearer" and token_matches(supplied.strip(), worker.token_hash)
+    if on_new_token:
+        await workers.finish_rotation(session, worker.id)
+        await live.drop_new_token(redis, worker.id)
+        return None
+    return await live.pending_new_token(redis, worker.id)
+
+
 @agent_router.post("/{worker_id}/heartbeat", response_model=HeartbeatResponse)
 async def heartbeat(
-    body: HeartbeatRequest, request: Request, session: SessionDep, worker: CurrentWorker
+    body: HeartbeatRequest,
+    request: Request,
+    session: SessionDep,
+    worker: CurrentWorker,
+    authorization: Annotated[str | None, Header()] = None,
 ) -> HeartbeatResponse:
     """Отмечает, что агент жив, продлевает его аренды и сообщает ему лимиты и команды.
 
@@ -119,11 +143,15 @@ async def heartbeat(
 
     sharing = await workers.online_threads(session)
     sharing[worker.id] = worker.threads
-    quota = split_rps(settings.total_rps, sharing)[worker.id]
+    new_token = await _rotation_step(request, session, worker, authorization)
+    threads, job_rps_cap = await jobs_service.worker_settings(session, worker)
+    total_rps = settings.total_rps if job_rps_cap is None else min(settings.total_rps, job_rps_cap)
+    quota = split_rps(total_rps, sharing)[worker.id]
     return HeartbeatResponse(
         rps_quota=clamp_rps(quota),
-        threads=worker.threads,
+        threads=threads,
         commands=commands,
+        new_token=new_token,
     )
 
 

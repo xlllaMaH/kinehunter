@@ -38,6 +38,8 @@ from shared.protocol import (
     ResourceSnapshot,
 )
 
+from shared import logs
+
 logger = logging.getLogger("agent.client")
 
 T = TypeVar("T", bound=BaseModel)
@@ -186,6 +188,7 @@ class CoordinatorClient:
             headers={"X-Enrollment-Key": self._enrollment_key},
         )
         self.worker_id, self._token = response.worker_id, response.token
+        logs.register_secret(self._token)
         self.heartbeat_interval_s = response.heartbeat_interval_s
         return response
 
@@ -197,7 +200,11 @@ class CoordinatorClient:
         request = HeartbeatRequest(
             idempotency_key=self.new_key(), resources=resources, downloads=downloads or []
         )
-        return await self._agent_post("heartbeat", request, HeartbeatResponse)
+        response = await self._agent_post("heartbeat", request, HeartbeatResponse)
+        if response.new_token:
+            self._token = response.new_token
+            logs.register_secret(self._token)
+        return response
 
     async def lease(self) -> LeaseResponse:
         return await self._agent_post(

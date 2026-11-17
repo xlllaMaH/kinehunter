@@ -41,20 +41,29 @@ Kinescope; переход на настоящий kinescope.io запланир�
 
 ```bash
 make install                  # зависимости (uv sync)
-make up                       # поднимает postgres, redis, миграции, координатор, мок и агента
-curl localhost:8000/health    # {"status":"ok","postgres":"ok","redis":"ok"}
+make up                       # сертификат, postgres, redis, миграции, координатор, nginx, мок, агенты
+curl --cacert deploy/certs/server.crt https://localhost:8443/health
+                              # {"status":"ok","postgres":"ok","redis":"ok"}
 ```
 
-`make up` сам создаёт `.env` из `.env.example`. Перед настоящим запуском смените в нём
-`POSTGRES_PASSWORD`, `ADMIN_PASSWORD` и `AGENT_ENROLLMENT_KEY` (значения `change-me` годятся
-только для локальной разработки). Если порт 5432 на вашей машине занят, поставьте
+`make up` сам создаёт `.env` из `.env.example` и самоподписанный сертификат в `deploy/certs/`
+(`make certs`). Перед запуском смените в `.env` `POSTGRES_PASSWORD`, `ADMIN_PASSWORD`,
+`AGENT_ENROLLMENT_KEY` и задайте `JWT_SECRET` (не короче 32 случайных символов, значение-заглушка
+из `.env.example` координатор не принимает). Если порт 5432 на вашей машине занят, поставьте
 `POSTGRES_PORT=5433` и при запуске скриптов вне Docker укажите тот же порт в `DATABASE_URL`.
 
 ### Прогнать задание
 
 ```bash
 make seed                                                  # роли, admin, три агента из stand.yaml
-make job ARGS="--range [0,999] --chunk-size 100 --name demo"   # временный скрипт создания задания
+# вход (cookie access_token, httpOnly, и csrf_token); на изменяющих запросах нужен заголовок
+# X-CSRF-Token со значением cookie csrf_token
+CURL='curl --cacert deploy/certs/server.crt -b jar -c jar'
+$CURL -X POST https://localhost:8443/api/auth/login -H 'Content-Type: application/json' \
+  -d '{"username":"admin","password":"<ADMIN_PASSWORD>"}'
+$CURL -X POST https://localhost:8443/api/jobs -H 'Content-Type: application/json' \
+  -H "X-CSRF-Token: $(awk '$6=="csrf_token"{print $7}' jar)" \
+  -d '{"name":"demo","range_start":0,"range_end":999,"chunk_size":100,"autostart":true}'
 make logs                                                  # агент берёт блоки и проверяет id
 ```
 
@@ -79,11 +88,9 @@ curl localhost:8001/_admin/expected/16      # эталон мока для id 16
 | `make logs` | логи сервисов |
 | `make migrate` | применить миграции Alembic |
 | `make seed` | роли, пользователь admin, агенты из `stand.yaml` (идемпотентно) |
-| `make job ARGS="…"` | создать задание и блоки (временно, до API заданий этапа 6) |
 | `make e2e` | итоговая проверка MVP-1: задание 0–999 против поднятого стенда, сверка файлов с эталоном мока |
 | `make e2e2 ARGS="kill-agent storm"` | приёмка MVP-2 на стенде (минуты): все три агента, убитый агент, обрывы загрузок, шторм 429, заполненный диск, рестарт координатора; без `ARGS` все сценарии |
 | `make stop-worker-02` / `make start-worker-02` | обрушить агента как отказ (SIGKILL) и вернуть |
-| `make threads ARGS="worker-02 8"` | сменить потоки агента на ходу (временно, до `PATCH` с логином) |
 | `make lint` | ruff и mypy (строгий режим для `shared`) |
 | `make fmt` | автоформатирование |
 | `make test` | все тесты |
@@ -92,7 +99,8 @@ curl localhost:8001/_admin/expected/16      # эталон мока для id 16
 
 | Сервис | Порт на хосте | Что это |
 | --- | --- | --- |
-| `coordinator` | 8000 (`COORDINATOR_PORT`) | API, документация FastAPI на `/docs` |
+| `proxy` (nginx) | 8443 (`HTTPS_PORT`) | единственный вход снаружи: HTTPS с самоподписанным сертификатом, дальше API координатора (документация FastAPI на `/docs`) |
+| `coordinator` | нет (только внутри сети) | API; агенты ходят к нему через `proxy` по HTTPS и верят ровно его сертификату |
 | `mock-origin` | 8001 (`MOCK_PORT`) | двойник Kinescope: страницы, HLS, служебные `/_admin/*`, сценарии сбоев |
 | `toxiproxy` | 8474 (`TOXIPROXY_PORT`, только localhost) | сетевые сбои между агентами и моком; для агентов он и есть хост `mock` |
 | `postgres` | `POSTGRES_PORT` | источник истины |
@@ -119,7 +127,7 @@ shared/        протокол агента и координатора (Pydant
 coordinator/   FastAPI, модели SQLAlchemy, репозитории, миграции Alembic, seed
 agent/         клиент координатора, регистрация, heartbeat, ресурсы, проверка id, цикл блоков
 mock/          двойник Kinescope: детерминированный каталог, HLS, статистика, эталоны
-scripts/       временные скрипты (create_job.py)
+scripts/       приёмочные прогоны на стенде (e2e_mvp1.py, e2e_mvp2.py)
 deploy/        конфиги метрик (этап 8)
 stand.yaml     описание агентов стенда: имена, потоки, лимиты
 ```

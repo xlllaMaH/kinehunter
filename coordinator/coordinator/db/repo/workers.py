@@ -107,11 +107,42 @@ async def set_threads(session: AsyncSession, worker_id: int, threads: int) -> in
 
 
 async def set_token_hash(session: AsyncSession, worker_id: int, token_hash: str) -> None:
-    """Сохраняет хеш нового токена агента; прежний токен перестаёт подходить."""
+    """Сохраняет хеш нового токена агента; прежний токен перестаёт подходить сразу."""
     await session.execute(
         update(Worker)
         .where(Worker.id == worker_id)
-        .values(token_hash=token_hash)
+        .values(token_hash=token_hash, prev_token_hash=None, prev_token_expires_at=None)
+        .execution_options(synchronize_session=False)
+    )
+
+
+async def rotate_token_hash(
+    session: AsyncSession, worker_id: int, new_hash: str, *, grace_s: float
+) -> bool:
+    """Ротация: новый хеш становится основным, прежний живёт ещё `grace_s` секунд.
+
+    Возвращает False, если агента нет.
+    """
+    result = await session.execute(
+        update(Worker)
+        .where(Worker.id == worker_id)
+        .values(
+            prev_token_hash=Worker.token_hash,
+            prev_token_expires_at=func.clock_timestamp() + timedelta(seconds=grace_s),
+            token_hash=new_hash,
+        )
+        .returning(Worker.id)
+        .execution_options(synchronize_session=False)
+    )
+    return result.first() is not None
+
+
+async def finish_rotation(session: AsyncSession, worker_id: int) -> None:
+    """Агент перешёл на новый токен: прежний забывается раньше срока."""
+    await session.execute(
+        update(Worker)
+        .where(Worker.id == worker_id)
+        .values(prev_token_hash=None, prev_token_expires_at=None)
         .execution_options(synchronize_session=False)
     )
 
