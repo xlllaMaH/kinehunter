@@ -27,10 +27,14 @@ export function formatBytes(value: number | null | undefined): string {
   return `${unit === 0 ? INT.format(size) : ONE.format(size)} ${BYTE_UNITS[unit]}`;
 }
 
+const MAX_ETA_S = 100 * 86400;
+
 /** Время до конца: «45 с», «3 мин 20 с», «2 ч 5 мин», «1 д 4 ч». null: оценка неизвестна. */
 export function formatEta(seconds: number | null | undefined): string {
   if (seconds == null || !Number.isFinite(seconds)) return "—";
   const s = Math.max(0, Math.round(seconds));
+  // Больше ста суток это уже не оценка, а признак того, что задание почти стоит
+  if (s > MAX_ETA_S) return "более 100 д";
   if (s < 60) return `${s} с`;
   const minutes = Math.floor(s / 60);
   if (s < 3600) return `${minutes} мин ${s % 60} с`;

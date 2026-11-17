@@ -31,6 +31,9 @@ describe("format", () => {
     expect(formatEta(200)).toBe("3 мин 20 с");
     expect(formatEta(7500)).toBe("2 ч 5 мин");
     expect(formatEta(100_800)).toBe("1 д 4 ч");
+    // нелепо большие значения не печатаем цифрами и степенями
+    expect(formatEta(7.49e50)).toBe("более 100 д");
+    expect(formatEta(100 * 86400)).toBe("100 д 0 ч");
   });
 
   it("давность heartbeat", () => {
