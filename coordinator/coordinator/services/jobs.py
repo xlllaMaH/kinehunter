@@ -219,6 +219,23 @@ async def pause_job(session: AsyncSession, job_id: int, *, user_id: int | None =
     return await settle_job(session, job_id)
 
 
+async def stop_job(session: AsyncSession, job_id: int, *, user_id: int | None = None) -> Job:
+    """Жёсткая остановка: агентам уходит cancel в ответе на heartbeat, они бросают блоки.
+
+    running / pausing / paused -> stopping, а когда блоков в аренде не осталось, stopping ->
+    stopped. Блок, брошенный по cancel, возвращается в очередь с сохранённым `next_id` и без траты
+    попытки, поэтому `resume` продолжит с того же места. Не начатое задание (created, validating)
+    становится stopped сразу. Повтор остановки ничего не меняет.
+    """
+    job = await get_for_update(session, job_id)
+    if job.status in (JobStatus.STOPPING, JobStatus.STOPPED):
+        return job
+    if job.status in (JobStatus.CREATED, JobStatus.VALIDATING):
+        return await transition(session, job_id, JobStatus.STOPPED, user_id=user_id)
+    await transition(session, job_id, JobStatus.STOPPING, user_id=user_id)
+    return await settle_job(session, job_id)
+
+
 async def _has_leased_chunks(session: AsyncSession, job_id: int) -> bool:
     return (
         await session.scalar(
@@ -330,6 +347,7 @@ async def worker_settings(session: AsyncSession, worker: Worker) -> tuple[int, f
 
 
 __all__ = [
+    "stop_job",
     "pause_job",
     "settle_job",
     "settle_jobs",

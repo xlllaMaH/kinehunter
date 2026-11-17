@@ -177,3 +177,9 @@ async def resume_job(job_id: int, session: SessionDep) -> JobDetail:
 async def pause_job(job_id: int, session: SessionDep) -> JobDetail:
     """Мягкая пауза: новые блоки не выдаются, идущие агенты дорабатывают."""
     return await _run_action(session, job_id, jobs_service.pause_job)
+
+
+@router.post("/{job_id}/stop", response_model=JobDetail)
+async def stop_job(job_id: int, session: SessionDep) -> JobDetail:
+    """Жёсткая остановка: агенты бросают блоки по команде cancel, место сохраняется (next_id)."""
+    return await _run_action(session, job_id, jobs_service.stop_job)
