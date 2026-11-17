@@ -266,6 +266,7 @@ class Worker(Model):
     last_heartbeat: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     threads: Mapped[int] = mapped_column(Integer)
     token_hash: Mapped[str | None] = mapped_column(String(255))
+    disk_free: Mapped[int | None] = mapped_column(BigInteger)
 
 
 class WorkerMetric(Model):

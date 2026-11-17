@@ -1,0 +1,5 @@
+[
+  {"name": "worker-01", "listen": "0.0.0.0:8101", "upstream": "mock-origin:8001", "enabled": true},
+  {"name": "worker-02", "listen": "0.0.0.0:8102", "upstream": "mock-origin:8001", "enabled": true},
+  {"name": "worker-03", "listen": "0.0.0.0:8103", "upstream": "mock-origin:8001", "enabled": true}
+]

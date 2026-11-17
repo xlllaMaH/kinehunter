@@ -131,6 +131,9 @@ class Harness:
 
     async def run(self) -> DownloadOutcome:
         job = DownloadJob(item_id=3, external_id=42, manifest_url=MANIFEST, title="t")
+        return await self.run_job(job)
+
+    async def run_job(self, job: DownloadJob) -> DownloadOutcome:
         return await asyncio.wait_for(process_download(self.ctx, job), timeout=10)
 
     @property
@@ -185,22 +188,25 @@ async def test_a_server_that_ignores_the_range_fails_the_download_without_retrie
     assert h.coordinator.dones == []
 
 
-async def test_a_short_range_answer_is_retried(tmp_path: Path) -> None:
-    seen = {"short": 0}
+async def test_a_short_range_answer_is_completed_with_a_range_for_the_rest(
+    tmp_path: Path,
+) -> None:
+    ranges: list[str] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
-        if "v1080.mp4" in str(request.url) and (request.headers.get("range") or "").startswith(
-            "bytes=0-"
-        ):
-            seen["short"] += 1
-            if seen["short"] == 1:
-                return httpx.Response(206, content=VIDEO_FILE[:500])
+        header = request.headers.get("range") or ""
+        if "v1080.mp4" in str(request.url) and header.startswith("bytes=0-"):
+            ranges.append(header)
+            return httpx.Response(206, content=VIDEO_FILE[:500])
+        if "v1080.mp4" in str(request.url):
+            ranges.append(header)
         return site_handler(request)
 
-    h = Harness(tmp_path, handler)
+    h = Harness(tmp_path, handler, block_bytes=4000)
     assert await h.run() is DownloadOutcome.COMPLETED
     assert h.paths.video.read_bytes() == EXPECTED
-    assert seen["short"] == 2
+    assert ranges[0] == "bytes=0-3099"
+    assert ranges[1] == "bytes=500-3099"
 
 
 async def test_a_failed_join_leaves_no_files_and_reports_nothing(tmp_path: Path) -> None:

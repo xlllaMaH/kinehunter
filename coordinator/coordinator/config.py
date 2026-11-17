@@ -18,9 +18,29 @@ class Settings(BaseSettings):
     lease_seconds: int = Field(default=30, gt=0)
     chunk_max_attempts: int = Field(default=3, ge=1)
     idempotency_ttl_s: int = Field(default=600, gt=0)
+    min_free_space_mb: int = Field(default=1024, ge=0)
     lease_idle_wait_s: float = Field(default=5.0, gt=0)
     total_rps: float = Field(default=30.0, gt=0, le=HARD_MAX_RPS)
     worker_state_ttl_s: int = Field(default=15, gt=0)
+    reaper_enabled: bool = True
+    reaper_interval_s: float = Field(default=5.0, gt=0)
+    worker_offline_after_missed: int = Field(default=2, ge=1)
+    download_stale_s: float = Field(default=60.0, gt=0)
+    download_max_attempts: int = Field(default=3, ge=1)
+    orphan_found_after_s: float = Field(default=300.0, gt=0)
+    reaper_startup_grace_s: float = Field(default=15.0, ge=0)
+
+    producer_enabled: bool = True
+    producer_interval_s: float = Field(default=5.0, gt=0)
+    producer_reserve_per_agent: int = Field(default=2, ge=1)
+
+    @property
+    def min_free_bytes(self) -> int:
+        return self.min_free_space_mb * 1024 * 1024
+
+    @property
+    def worker_offline_after_s(self) -> float:
+        return self.heartbeat_interval_s * self.worker_offline_after_missed
 
     @model_validator(mode="after")
     def _check_urls(self) -> Self:

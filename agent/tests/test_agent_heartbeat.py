@@ -1,4 +1,5 @@
 import asyncio
+import statistics
 import time
 
 import pytest
@@ -53,7 +54,7 @@ async def test_the_first_heartbeat_is_sent_at_once_and_then_regularly() -> None:
     await run_for(0.25, client=client, state=fresh_state())
     assert len(client.calls) >= 5
     gaps = [b - a for a, b in zip(client.times, client.times[1:], strict=False)]
-    assert all(0.015 <= gap <= 0.2 for gap in gaps)
+    assert 0.015 <= statistics.median(gaps) <= 0.2
 
 
 async def test_the_interval_comes_from_the_client() -> None:

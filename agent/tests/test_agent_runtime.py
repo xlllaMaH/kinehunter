@@ -1,7 +1,7 @@
 import asyncio
 
 import pytest
-from agent.runtime import until_stopped
+from agent.runtime import AdjustableLimit, until_stopped
 
 
 async def test_the_result_is_returned_when_the_work_finishes_first() -> None:
@@ -78,3 +78,75 @@ async def test_a_cancelled_caller_cancels_the_work_too() -> None:
     with pytest.raises(asyncio.CancelledError):
         await outer
     assert cancelled.is_set()
+
+
+async def hold(limit: AdjustableLimit, entered: list[int], gate: asyncio.Event, n: int) -> None:
+    await limit.acquire()
+    entered.append(n)
+    try:
+        await gate.wait()
+    finally:
+        limit.release()
+
+
+async def test_no_more_than_the_limit_run_at_once() -> None:
+    limit = AdjustableLimit(lambda: 3)
+    entered: list[int] = []
+    gate = asyncio.Event()
+    tasks = [asyncio.create_task(hold(limit, entered, gate, n)) for n in range(8)]
+    await asyncio.sleep(0.05)
+    assert len(entered) == 3 and limit.active == 3
+    gate.set()
+    await asyncio.gather(*tasks)
+    assert sorted(entered) == list(range(8))
+    assert limit.active == 0
+
+
+async def test_a_raised_limit_lets_waiting_work_in_without_any_release() -> None:
+    value = [2]
+    limit = AdjustableLimit(lambda: value[0])
+    entered: list[int] = []
+    gate = asyncio.Event()
+    tasks = [asyncio.create_task(hold(limit, entered, gate, n)) for n in range(6)]
+    await asyncio.sleep(0.05)
+    assert len(entered) == 2
+    value[0] = 5
+    await asyncio.sleep(AdjustableLimit.POLL_S * 3)
+    assert len(entered) == 5
+    gate.set()
+    await asyncio.gather(*tasks)
+
+
+async def test_a_lowered_limit_lets_the_running_finish_and_holds_new_ones() -> None:
+    value = [4]
+    limit = AdjustableLimit(lambda: value[0])
+    entered: list[int] = []
+    gate = asyncio.Event()
+    first = [asyncio.create_task(hold(limit, entered, gate, n)) for n in range(4)]
+    await asyncio.sleep(0.05)
+    assert limit.active == 4
+    value[0] = 1
+    extra = asyncio.create_task(hold(limit, entered, gate, 99))
+    await asyncio.sleep(AdjustableLimit.POLL_S * 2)
+    assert 99 not in entered
+    gate.set()
+    await asyncio.gather(*first, extra)
+    assert 99 in entered
+
+
+async def test_the_limit_never_falls_below_one() -> None:
+    limit = AdjustableLimit(lambda: 0)
+    assert limit.limit() == 1
+    await asyncio.wait_for(limit.acquire(), timeout=1)
+    limit.release()
+    assert AdjustableLimit(lambda: -5).limit() == 1
+
+
+async def test_a_release_wakes_the_waiter_at_once() -> None:
+    limit = AdjustableLimit(lambda: 1)
+    await limit.acquire()
+    waiter = asyncio.create_task(limit.acquire())
+    await asyncio.sleep(0.01)
+    assert not waiter.done()
+    limit.release()
+    await asyncio.wait_for(waiter, timeout=AdjustableLimit.POLL_S / 2)

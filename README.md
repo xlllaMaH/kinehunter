@@ -81,6 +81,9 @@ curl localhost:8001/_admin/expected/16      # эталон мока для id 16
 | `make seed` | роли, пользователь admin, агенты из `stand.yaml` (идемпотентно) |
 | `make job ARGS="…"` | создать задание и блоки (временно, до API заданий этапа 6) |
 | `make e2e` | итоговая проверка MVP-1: задание 0–999 против поднятого стенда, сверка файлов с эталоном мока |
+| `make e2e2 ARGS="kill-agent storm"` | приёмка MVP-2 на стенде (минуты): все три агента, убитый агент, обрывы загрузок, шторм 429, заполненный диск, рестарт координатора; без `ARGS` все сценарии |
+| `make stop-worker-02` / `make start-worker-02` | обрушить агента как отказ (SIGKILL) и вернуть |
+| `make threads ARGS="worker-02 8"` | сменить потоки агента на ходу (временно, до `PATCH` с логином) |
 | `make lint` | ruff и mypy (строгий режим для `shared`) |
 | `make fmt` | автоформатирование |
 | `make test` | все тесты |
@@ -90,10 +93,24 @@ curl localhost:8001/_admin/expected/16      # эталон мока для id 16
 | Сервис | Порт на хосте | Что это |
 | --- | --- | --- |
 | `coordinator` | 8000 (`COORDINATOR_PORT`) | API, документация FastAPI на `/docs` |
-| `mock` | 8001 (`MOCK_PORT`) | двойник Kinescope: страницы, HLS, служебные `/_admin/*` |
+| `mock-origin` | 8001 (`MOCK_PORT`) | двойник Kinescope: страницы, HLS, служебные `/_admin/*`, сценарии сбоев |
+| `toxiproxy` | 8474 (`TOXIPROXY_PORT`, только localhost) | сетевые сбои между агентами и моком; для агентов он и есть хост `mock` |
 | `postgres` | `POSTGRES_PORT` | источник истины |
 | `redis` | `REDIS_PORT` | живое состояние и идемпотентность |
-| `agent` | нет | `worker-01`, 16 потоков (три агента появятся на этапе 5) |
+| `worker-01`, `worker-02`, `worker-03` | нет | агенты (16, 32 и 64 потока), у каждого свой том; worker-03 пишет в tmpfs 500 МБ |
+
+Агенты ходят на мок через Toxiproxy: worker-01 на `mock:8101`, worker-02 на `mock:8102`, worker-03
+на `mock:8103` (прокси описаны в `deploy/toxiproxy.json`). Не задавайте `TARGET_BASE_URL=http://mock:8001`
+в `.env`: это обходит прокси. Сетевой сбой одному агенту, например задержка 700 мс:
+
+```
+curl -X POST localhost:8474/proxies/worker-01/toxics -H 'Content-Type: application/json'   -d '{"name":"slow","type":"latency","attributes":{"latency":700}}'
+curl -X DELETE localhost:8474/proxies/worker-01/toxics/slow
+```
+
+Сбои самого мока включаются сценарием: `curl -X PUT localhost:8001/_admin/scenario -H 'Content-Type:
+application/json' -d '{"scenario":"flaky_5xx"}'` (`normal`, `rate_limit_storm`, `flaky_5xx`, `slow_network`).
+Запросы по агентам видно в `localhost:8001/_admin/stats` (поле `workers`).
 
 ## Структура репозитория
 

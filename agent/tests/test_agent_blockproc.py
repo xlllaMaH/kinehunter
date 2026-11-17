@@ -60,8 +60,9 @@ class Coordinator:
         self.completed.append(chunk_id)
         return OkResponse()
 
-    async def fail(self, chunk_id: int, reason: str) -> OkResponse:
+    async def fail(self, chunk_id: int, reason: str, *, cancelled: bool = False) -> OkResponse:
         self.failed.append((chunk_id, reason))
+        self.cancelled_flags = [*getattr(self, "cancelled_flags", []), cancelled]
         return OkResponse()
 
     @property
@@ -74,8 +75,11 @@ class Coordinator:
 
 
 class Harness:
-    def __init__(self, script: Script, *, threads: int = 8, **ctx_kwargs: object) -> None:
+    def __init__(
+        self, script: Script, *, threads: int = 8, delay: float = 0.002, **ctx_kwargs: object
+    ) -> None:
         self.script = script
+        self.delay = delay
         self.requests: list[str] = []
         self.active = 0
         self.max_active = 0
@@ -95,7 +99,7 @@ class Harness:
             self.active += 1
             self.max_active = max(self.max_active, self.active)
             try:
-                await asyncio.sleep(0.002)
+                await asyncio.sleep(self.delay)
                 parts = request.url.path.strip("/").split("/")
                 kind = "manifest" if parts[-1] == "master.m3u8" else "page"
                 reply = self.script(int(parts[0]), kind)
@@ -418,3 +422,107 @@ async def test_a_target_outside_the_allowed_hosts_stops_the_block_loudly() -> No
     assert info.group_contains(TargetNotAllowedError)
     assert h.requests == []
     assert h.coordinator.completed == []
+
+
+@pytest.mark.parametrize(
+    ("attempt", "low", "high"),
+    [
+        (0, 0.5, 0.625),
+        (1, 1.0, 1.25),
+        (2, 2.0, 2.5),
+        (5, 16.0, 20.0),
+        (6, 30.0, 37.5),
+        (20, 30.0, 37.5),
+    ],
+)
+async def test_the_backoff_doubles_with_jitter_and_stops_at_the_cap(
+    attempt: int, low: float, high: float
+) -> None:
+    h = Harness(all_missing)
+    delays = {h.ctx.backoff(attempt) for _ in range(40)}
+    assert all(low <= d <= high for d in delays)
+    assert len(delays) > 1
+
+
+async def test_5xx_is_retried_with_growing_pauses_and_then_succeeds() -> None:
+    calls = {"n": 0}
+
+    def script(external_id: int, kind: str) -> Reply:
+        calls["n"] += 1
+        return httpx.Response(503) if calls["n"] <= 2 else httpx.Response(404)
+
+    h = Harness(script)
+    await h.run(chunk(0, 0))
+    assert h.coordinator.results[0].status is ItemStatus.NOT_FOUND
+    assert len(h.pauses) == 2
+    assert 0.5 <= h.pauses[0] <= 0.625
+    assert 1.0 <= h.pauses[1] <= 1.25
+
+
+async def test_a_5xx_with_retry_after_waits_exactly_as_asked() -> None:
+    calls = {"n": 0}
+
+    def script(external_id: int, kind: str) -> Reply:
+        calls["n"] += 1
+        return (
+            httpx.Response(503, headers={"retry-after": "3"})
+            if calls["n"] == 1
+            else httpx.Response(404)
+        )
+
+    h = Harness(script)
+    await h.run(chunk(0, 0))
+    assert h.pauses == [3.0]
+
+
+async def test_the_pause_before_the_last_attempt_is_not_taken_after_it() -> None:
+    h = Harness(lambda i, k: httpx.Response(503))
+    await h.run(chunk(0, 0))
+    assert len(h.pauses) == 3
+
+
+async def test_more_threads_from_a_heartbeat_speed_up_the_block_that_is_already_running() -> None:
+    h = Harness(all_missing, threads=2, delay=0.02)
+    task = asyncio.create_task(h.run(chunk(0, 119)))
+    await asyncio.sleep(0.15)
+    before = h.max_active
+    h.state.threads = 12
+    await asyncio.sleep(0.15)
+    assert before == 2
+    assert h.max_active > 2
+    assert h.max_active <= 12
+    assert await task is BlockOutcome.COMPLETED
+
+
+async def test_fewer_threads_from_a_heartbeat_take_effect_in_the_running_block() -> None:
+    h = Harness(all_missing, threads=10, delay=0.02)
+    task = asyncio.create_task(h.run(chunk(0, 159)))
+    await asyncio.sleep(0.1)
+    assert h.max_active > 3
+    h.state.threads = 2
+    await asyncio.sleep(0.15)
+    h.max_active = h.active
+    await asyncio.sleep(0.15)
+    assert h.max_active <= 2
+    assert await task is BlockOutcome.COMPLETED
+
+
+async def test_the_cancel_hand_back_says_it_is_a_cancellation_not_a_failure() -> None:
+    h = Harness(all_missing, threads=2)
+
+    def script(external_id: int, kind: str) -> Reply:
+        if external_id == 5:
+            h.state.cancel_requested = True
+        return httpx.Response(404)
+
+    h.script = script
+    await h.run(chunk(0, 99))
+    assert h.coordinator.cancelled_flags == [True]  # type: ignore[attr-defined]
+
+
+async def test_a_stale_cancel_flag_from_the_previous_block_does_not_cancel_the_next_one() -> None:
+    h = Harness(all_missing)
+    h.state.cancel_requested = True
+    assert await h.run(chunk(0, 19)) is BlockOutcome.COMPLETED
+    assert h.coordinator.failed == []
+    assert h.state.cancel_requested is False

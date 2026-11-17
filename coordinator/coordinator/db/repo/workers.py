@@ -1,7 +1,9 @@
 """Агенты: регистрация по имени и отметка heartbeat. Коммитит вызывающий код, не репозиторий."""
 
 from dataclasses import dataclass
+from datetime import timedelta
 
+from shared.protocol import MAX_THREADS
 from shared.statuses import WorkerStatus
 from sqlalchemy import case, func, literal, literal_column, select, update
 from sqlalchemy.dialects.postgresql import insert
@@ -61,16 +63,47 @@ async def register(
     return Registration(worker=row.Worker, created=row.created)
 
 
-async def touch_heartbeat(session: AsyncSession, worker_id: int) -> WorkerStatus | None:
-    """Отмечает heartbeat. Возвращает статус агента или None, если такого агента нет."""
+async def touch_heartbeat(
+    session: AsyncSession, worker_id: int, *, disk_free: int | None = None
+) -> WorkerStatus | None:
+    """Отмечает heartbeat и свободное место агента, если он его прислал.
+
+    Возвращает статус агента или None, если такого агента нет.
+    """
+    values: dict[str, object] = {
+        "last_heartbeat": func.clock_timestamp(),
+        "status": _online_unless_disabled(),
+    }
+    if disk_free is not None:
+        values["disk_free"] = disk_free
     result = await session.execute(
         update(Worker)
         .where(Worker.id == worker_id)
-        .values(last_heartbeat=func.clock_timestamp(), status=_online_unless_disabled())
+        .values(**values)
         .returning(Worker.status)
         .execution_options(synchronize_session=False)
     )
     return result.scalar_one_or_none()
+
+
+async def set_threads(session: AsyncSession, worker_id: int, threads: int) -> int | None:
+    """Меняет число потоков агента. Возвращает прежнее число или None, если агента нет.
+
+    Агент узнаёт новое значение из ответа на ближайший heartbeat, а доли общего лимита запросов
+    пересчитываются сразу: они считаются по потокам при каждом heartbeat.
+    """
+    if not 1 <= threads <= MAX_THREADS:
+        raise ValueError(f"threads must be between 1 and {MAX_THREADS}")
+    previous = await session.scalar(select(Worker.threads).where(Worker.id == worker_id))
+    if previous is None:
+        return None
+    await session.execute(
+        update(Worker)
+        .where(Worker.id == worker_id)
+        .values(threads=threads)
+        .execution_options(synchronize_session=False)
+    )
+    return int(previous)
 
 
 async def set_token_hash(session: AsyncSession, worker_id: int, token_hash: str) -> None:
@@ -83,11 +116,30 @@ async def set_token_hash(session: AsyncSession, worker_id: int, token_hash: str)
     )
 
 
-async def count_online(session: AsyncSession) -> int:
-    """Сколько агентов сейчас online (на них делится общий лимит запросов)."""
-    return int(
-        await session.scalar(
-            select(func.count()).select_from(Worker).where(Worker.status == WorkerStatus.ONLINE)
-        )
-        or 0
+async def online_threads(session: AsyncSession) -> dict[int, int]:
+    """Потоки агентов online: id → threads. По ним делится общий лимит запросов."""
+    rows = await session.execute(
+        select(Worker.id, Worker.threads).where(Worker.status == WorkerStatus.ONLINE)
     )
+    return {worker_id: threads for worker_id, threads in rows}
+
+
+async def mark_silent_offline(
+    session: AsyncSession, *, silent_for_s: float
+) -> list[tuple[int, str]]:
+    """Агентов online, которые не присылали heartbeat дольше `silent_for_s`, делает offline.
+
+    Возвращает (id, имя) тех, кого перевели. Отключённых оператором (disabled) и тех, кто ещё ни
+    разу не присылал heartbeat, не трогает. Живой агент вернётся в online следующим heartbeat.
+    """
+    rows = await session.execute(
+        update(Worker)
+        .where(
+            Worker.status == WorkerStatus.ONLINE,
+            Worker.last_heartbeat < func.clock_timestamp() - timedelta(seconds=silent_for_s),
+        )
+        .values(status=WorkerStatus.OFFLINE)
+        .returning(Worker.id, Worker.name)
+        .execution_options(synchronize_session=False)
+    )
+    return [(r.id, r.name) for r in rows]

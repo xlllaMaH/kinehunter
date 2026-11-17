@@ -291,3 +291,60 @@ async def test_parallel_leases_never_give_the_same_chunk(migrated: Stack) -> Non
             await db.execute(text("DELETE FROM jobs WHERE id = :i"), {"i": job})
             await db.execute(text("DELETE FROM workers WHERE name LIKE 'par-%'"))
         await engine.dispose()
+
+
+GIB = 1024**3
+
+
+async def set_disk_free(session: AsyncSession, worker_id: int, free: int | None) -> None:
+    await session.execute(
+        text("UPDATE workers SET disk_free = :f WHERE id = :i"), {"f": free, "i": worker_id}
+    )
+
+
+async def test_an_agent_with_too_little_free_space_gets_no_block(session: AsyncSession) -> None:
+    job, worker = await make_job(session), await make_worker(session, "full")
+    await add_chunks(session, job, 0)
+    await set_disk_free(session, worker, GIB - 1)
+    assert await chunks.lease(session, worker_id=worker, min_free_bytes=GIB) is None
+    status = await session.scalar(text("SELECT status FROM range_chunks"))
+    assert status == "pending"
+
+
+async def test_exactly_the_threshold_is_enough(session: AsyncSession) -> None:
+    job, worker = await make_job(session), await make_worker(session, "edge")
+    await add_chunks(session, job, 0)
+    await set_disk_free(session, worker, GIB)
+    assert await chunks.lease(session, worker_id=worker, min_free_bytes=GIB) is not None
+
+
+async def test_unknown_free_space_or_no_threshold_does_not_stop_the_lease(
+    session: AsyncSession,
+) -> None:
+    job = await make_job(session)
+    unknown, known = await make_worker(session, "unknown"), await make_worker(session, "known")
+    await add_chunks(session, job, 0, 1000)
+    await set_disk_free(session, unknown, None)
+    await set_disk_free(session, known, 1)
+    assert await chunks.lease(session, worker_id=unknown, min_free_bytes=GIB) is not None
+    assert await chunks.lease(session, worker_id=known) is not None
+
+
+async def test_a_full_agent_leaves_the_block_to_another_one(session: AsyncSession) -> None:
+    job = await make_job(session)
+    full, roomy = await make_worker(session, "full"), await make_worker(session, "roomy")
+    await add_chunks(session, job, 0)
+    await set_disk_free(session, full, 10)
+    await set_disk_free(session, roomy, 50 * GIB)
+    assert await chunks.lease(session, worker_id=full, min_free_bytes=GIB) is None
+    taken = await chunks.lease(session, worker_id=roomy, min_free_bytes=GIB)
+    assert taken is not None and taken.leased_by == roomy
+
+
+async def test_the_agent_gets_blocks_again_when_space_is_freed(session: AsyncSession) -> None:
+    job, worker = await make_job(session), await make_worker(session, "w")
+    await add_chunks(session, job, 0)
+    await set_disk_free(session, worker, 10)
+    assert await chunks.lease(session, worker_id=worker, min_free_bytes=GIB) is None
+    await set_disk_free(session, worker, 10 * GIB)
+    assert await chunks.lease(session, worker_id=worker, min_free_bytes=GIB) is not None

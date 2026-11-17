@@ -2,9 +2,9 @@
 
 Цикл не умирает от сбоев: недоступный координатор, отвергнутый токен (heartbeat зарегистрирует
 агента заново), пауза, пустая очередь, потерянный блок или неожиданная ошибка при обработке
-дают паузу и следующую попытку. Агент на паузе (`pause` в ответе на heartbeat) новых блоков не
-берёт, но блок в работе доделывает. Блок, который агент уже держал (после перезапуска), приходит
-из lease снова с сохранённой границы.
+дают паузу и следующую попытку. Агент на паузе (`pause` в ответе на heartbeat) или с малым
+местом на диске новых блоков не берёт, но блок в работе доделывает. Блок, который агент уже
+держал (после перезапуска), приходит из lease снова с сохранённой границы.
 """
 
 import asyncio
@@ -21,6 +21,7 @@ from agent.registration import wait_or_stop
 logger = logging.getLogger("agent.worker")
 
 PAUSED_POLL_S = 1.0
+LOW_DISK_POLL_S = 5.0
 ERROR_PAUSE_S = 2.0
 AFTER_BLOCK_PAUSE_S = 1.0
 
@@ -35,11 +36,22 @@ async def work_loop(
     *,
     process: Process = process_block,
     pause: Callable[[asyncio.Event, float], Awaitable[bool]] = wait_or_stop,
+    disk_is_low: Callable[[], Awaitable[bool]] | None = None,
 ) -> None:
+    low_disk_reported = False
     while not stop.is_set():
         if state.paused:
             await pause(stop, PAUSED_POLL_S)
             continue
+        if disk_is_low is not None and await disk_is_low():
+            if not low_disk_reported:
+                logger.warning("not enough free disk space: no new blocks until it is freed")
+                low_disk_reported = True
+            await pause(stop, LOW_DISK_POLL_S)
+            continue
+        if low_disk_reported:
+            logger.info("disk space is back to normal: taking blocks again")
+            low_disk_reported = False
         try:
             lease = await client.lease()
         except UnauthorizedError:

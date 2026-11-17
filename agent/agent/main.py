@@ -8,7 +8,7 @@ from contextlib import suppress
 
 import httpx
 from pydantic import ValidationError
-from shared.config import HARD_MAX_RPS, rps_ceiling
+from shared.config import HARD_MAX_RPS, is_mock_target, rps_ceiling
 
 from agent.blockproc import BlockContext
 from agent.breaker import Breaker
@@ -18,10 +18,12 @@ from agent.downloader import DownloadContext
 from agent.downloadloop import active_downloads, download_loop
 from agent.downloadq import DownloadQueue
 from agent.heartbeat import AgentState, heartbeat_loop
-from agent.ratelimit import RateLimiter
+from agent.pickup import pickup_loop
+from agent.ratelimit import RateLimiter, ShareLimiter
 from agent.registration import RegistrationRefusedError, register
-from agent.resources import ResourceCollector
+from agent.resources import DiskGuard, ResourceCollector
 from agent.runtime import until_stopped
+from agent.storage import cleanup_partials
 from agent.target import TargetClient, make_http_client
 from agent.worker import work_loop
 
@@ -48,6 +50,15 @@ def install_stop_handlers(stop: asyncio.Event) -> None:
             loop.add_signal_handler(sig, stop.set)
 
 
+def make_limiter(state: AgentState, ceiling: float) -> RateLimiter:
+    """Лимитер цели: квота координатора и потолок, а поверх них AIMD.
+
+    Темп режется вдвое на 429, 5xx и обрывах и плавно растёт, пока цель отвечает. Так агент
+    реагирует на перегрузку и настоящего сайта, и мока (сценарий `rate_limit_storm`).
+    """
+    return RateLimiter(lambda: state.rps_quota, ceiling=ceiling, adaptive=True)
+
+
 async def serve(
     settings: AgentSettings,
     stop: asyncio.Event,
@@ -68,6 +79,13 @@ async def serve(
         settings.threads,
     )
     settings.storage_path.mkdir(parents=True, exist_ok=True)
+    cleaned = await asyncio.to_thread(cleanup_partials, settings.storage_path)
+    if cleaned.files:
+        logger.info(
+            "removed %d unfinished download file(s) left by the previous run (%.1f MB)",
+            cleaned.files,
+            cleaned.bytes / 1_000_000,
+        )
     owns_http = http is None
     http = http or httpx.AsyncClient(
         base_url=settings.coordinator_url, timeout=httpx.Timeout(HTTP_TIMEOUT_S)
@@ -75,6 +93,7 @@ async def serve(
     try:
         client = CoordinatorClient(http, enrollment_key=settings.enrollment_key.get_secret_value())
         collector = ResourceCollector(settings.storage_path)
+        disk_guard = DiskGuard(settings.storage_path, settings.min_free_space_mb * 1024 * 1024)
         registered = await until_stopped(
             register(client, settings, stop, resources=collector.snapshot_async), stop
         )
@@ -86,16 +105,14 @@ async def serve(
             return await register(client, settings, stop, resources=collector.snapshot_async)
 
         ceiling = rps_ceiling(settings.target_base_url)
-        limiter = RateLimiter(
-            lambda: state.rps_quota,
-            ceiling=ceiling,
-            adaptive=ceiling < HARD_MAX_RPS,
+        limiter = make_limiter(state, ceiling)
+        http_target = target_http or make_http_client(
+            worker_id=settings.worker_name if is_mock_target(settings.target_base_url) else None
         )
-        target = TargetClient(
-            target_http or make_http_client(),
-            limiter=limiter,
-            breaker=Breaker(stop) if ceiling < HARD_MAX_RPS else None,
-        )
+        breaker = Breaker(stop) if ceiling < HARD_MAX_RPS else None
+        target = TargetClient(http_target, limiter=limiter, breaker=breaker)
+        files_limiter = ShareLimiter(limiter, settings.download_rps_share)
+        files_target = TargetClient(http_target, limiter=files_limiter, breaker=breaker)
         queue = DownloadQueue(settings.download_queue_limit)
         ctx = BlockContext(
             client=client,
@@ -108,8 +125,8 @@ async def serve(
         )
         download_ctx = DownloadContext(
             client=client,
-            target=target,
-            limiter=limiter,
+            target=files_target,
+            limiter=files_limiter,
             storage=settings.storage_path,
             stop=stop,
             max_height=settings.download_max_height,
@@ -127,9 +144,21 @@ async def serve(
                         reregister=reregister,
                     )
                 )
-                group.create_task(work_loop(client, ctx, state, stop))
+                group.create_task(
+                    work_loop(client, ctx, state, stop, disk_is_low=disk_guard.is_low_async)
+                )
                 for _ in range(settings.download_workers):
                     group.create_task(download_loop(download_ctx, queue))
+                group.create_task(
+                    pickup_loop(
+                        client,
+                        queue,
+                        stop,
+                        workers=settings.download_workers,
+                        active=lambda: len(download_ctx.progress),
+                        interval_s=settings.pickup_interval_s,
+                    )
+                )
         except* RegistrationRefusedError as group_error:
             refused = group_error.exceptions[0]  # type: ignore[assignment]
         finally:

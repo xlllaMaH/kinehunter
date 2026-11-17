@@ -1,4 +1,4 @@
-"""Учёт запросов к мок-сервису: сколько раз запрошен каждый id и с каким статусом."""
+"""Учёт запросов к мок-сервису: сколько раз запрошен каждый id, с каким статусом и каким агентом."""
 
 import re
 from collections import Counter
@@ -43,29 +43,60 @@ def classify(path: str, settings: Settings) -> tuple[int, str] | None:
     return None if video_id is None else (video_id, kind)
 
 
+WORKER_HEADER = b"x-worker-id"
+UNKNOWN_WORKER = "unknown"
+_MAX_WORKER_LEN = 64
+
+Counts = dict[int, Counter[tuple[str, int]]]
+
+
+def worker_from_headers(headers: list[tuple[bytes, bytes]]) -> str:
+    """Имя агента из `X-Worker-Id`; всё лишнее или странное сводится к UNKNOWN_WORKER."""
+    for name, value in headers:
+        if name.lower() == WORKER_HEADER:
+            text = value.decode("latin-1").strip()
+            if text and len(text) <= _MAX_WORKER_LEN and text.isprintable():
+                return text
+            break
+    return UNKNOWN_WORKER
+
+
+def _render(counts: Counts) -> dict[str, object]:
+    ids: dict[str, dict[str, dict[str, int]]] = {}
+    total = 0
+    for video_id, counter in sorted(counts.items()):
+        per_id = ids.setdefault(str(video_id), {})
+        for (kind, status), count in sorted(counter.items()):
+            per_id.setdefault(kind, {})[str(status)] = count
+            total += count
+    return {"total": total, "ids": ids}
+
+
 class Stats:
     def __init__(self) -> None:
         self._lock = Lock()
-        self._counts: dict[int, Counter[tuple[str, int]]] = {}
+        self._counts: Counts = {}
+        self._by_worker: dict[str, Counts] = {}
 
-    def record(self, video_id: int, kind: str, status: int) -> None:
+    def record(self, video_id: int, kind: str, status: int, worker: str = UNKNOWN_WORKER) -> None:
         with self._lock:
             self._counts.setdefault(video_id, Counter())[(kind, status)] += 1
+            mine = self._by_worker.setdefault(worker, {})
+            mine.setdefault(video_id, Counter())[(kind, status)] += 1
 
     def snapshot(self) -> dict[str, object]:
+        """Всё вместе (`total`, `ids`) и то же по агентам (`workers`)."""
         with self._lock:
-            ids: dict[str, dict[str, dict[str, int]]] = {}
-            total = 0
-            for video_id, counter in sorted(self._counts.items()):
-                per_id = ids.setdefault(str(video_id), {})
-                for (kind, status), count in sorted(counter.items()):
-                    per_id.setdefault(kind, {})[str(status)] = count
-                    total += count
-            return {"total": total, "ids": ids}
+            result = _render(self._counts)
+            result["workers"] = {
+                name: _render(counts) for name, counts in sorted(self._by_worker.items())
+            }
+            return result
 
     def reset(self) -> None:
         with self._lock:
             self._counts.clear()
+            self._by_worker.clear()
 
 
 STATS = Stats()
@@ -86,10 +117,11 @@ class StatsMiddleware:
             await self.app(scope, receive, send)
             return
         video_id, kind = target
+        worker = worker_from_headers(scope["headers"])
 
         async def send_with_stats(message: Message) -> None:
             if message["type"] == "http.response.start":
-                STATS.record(video_id, kind, message["status"])
+                STATS.record(video_id, kind, message["status"], worker)
             await send(message)
 
         await self.app(scope, receive, send_with_stats)

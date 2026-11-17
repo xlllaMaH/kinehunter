@@ -219,3 +219,190 @@ async def test_no_secret_is_stored_in_the_snapshot(api: Api) -> None:
     token = headers["Authorization"].split(" ")[1]
     assert token not in raw
     assert json.loads(raw)["name"] == "hb-secret"
+
+
+async def claimed_download(api: Api, worker_id: int, headers: dict[str, str]) -> tuple[int, int]:
+    """Элемент и активная загрузка агента: (item_id, download_id)."""
+    job_id = (
+        await sql(
+            api,
+            "INSERT INTO jobs (name, range_start, status) VALUES ('hb-dl', 0, 'running') "
+            "RETURNING id",
+        )
+    )[0][0]
+    item_id = int(
+        (
+            await sql(
+                api,
+                "INSERT INTO items (job_id, external_id, status) VALUES (:j, 5, 'found') "
+                "RETURNING id",
+                j=job_id,
+            )
+        )[0][0]  # type: ignore[arg-type]
+    )
+    response = await api.client.post(
+        f"/api/workers/{worker_id}/downloads/claim",
+        json={"idempotency_key": fresh_key(), "item_id": item_id},
+        headers=headers,
+    )
+    return item_id, response.json()["download_id"]
+
+
+async def test_a_heartbeat_with_the_download_refreshes_it_and_records_the_progress(
+    api: Api,
+) -> None:
+    worker_id, headers = await register(api, "hb-dl-w")
+    item_id, download_id = await claimed_download(api, worker_id, headers)
+    await sql(
+        api,
+        "UPDATE downloads SET updated_at = clock_timestamp() - interval '5 minutes' WHERE id = :i",
+        i=download_id,
+    )
+
+    response = await beat(
+        api, worker_id, headers, downloads=[{"item_id": item_id, "bytes_done": 4096}]
+    )
+    assert response.status_code == 200
+    rows = await sql(
+        api,
+        "SELECT bytes_done, updated_at > clock_timestamp() - interval '1 minute' "
+        "FROM downloads WHERE id = :i",
+        i=download_id,
+    )
+    assert rows == [(4096, True)]
+
+
+async def test_a_heartbeat_without_the_download_leaves_it_to_go_stale(api: Api) -> None:
+    worker_id, headers = await register(api, "hb-dl-silent")
+    _, download_id = await claimed_download(api, worker_id, headers)
+    await sql(
+        api,
+        "UPDATE downloads SET updated_at = clock_timestamp() - interval '5 minutes' WHERE id = :i",
+        i=download_id,
+    )
+    await beat(api, worker_id, headers)
+    rows = await sql(
+        api,
+        "SELECT updated_at < clock_timestamp() - interval '4 minutes' FROM downloads WHERE id = :i",
+        i=download_id,
+    )
+    assert rows == [(True,)]
+
+
+async def rps_of(api: Api, worker_id: int, headers: dict[str, str]) -> float:
+    return (await beat(api, worker_id, headers)).json()["rps_quota"]
+
+
+async def test_the_rps_quota_follows_the_threads_of_online_workers(api: Api) -> None:
+    await sql(api, "UPDATE workers SET status = 'offline'")
+    small, small_h = await register(api, "hb-t16")
+    medium, medium_h = await register(api, "hb-t32")
+    large, large_h = await register(api, "hb-t64")
+    for worker_id, threads in ((small, 16), (medium, 32), (large, 64)):
+        await sql(api, "UPDATE workers SET threads = :t WHERE id = :i", t=threads, i=worker_id)
+
+    quotas = [
+        await rps_of(api, small, small_h),
+        await rps_of(api, medium, medium_h),
+        await rps_of(api, large, large_h),
+    ]
+    assert quotas == [pytest.approx(30 * 16 / 112), pytest.approx(30 * 32 / 112), 30 * 64 / 112]
+    assert sum(quotas) == pytest.approx(30.0)
+
+
+async def test_when_an_agent_goes_offline_the_others_get_more_at_their_next_heartbeat(
+    api: Api,
+) -> None:
+    await sql(api, "UPDATE workers SET status = 'offline'")
+    first, first_h = await register(api, "hb-leave1")
+    second, _ = await register(api, "hb-leave2")
+    for worker_id in (first, second):
+        await sql(api, "UPDATE workers SET threads = 16 WHERE id = :i", i=worker_id)
+    assert await rps_of(api, first, first_h) == pytest.approx(15.0)
+    await sql(api, "UPDATE workers SET status = 'offline' WHERE id = :i", i=second)
+    assert await rps_of(api, first, first_h) == pytest.approx(30.0)
+
+
+async def test_a_new_agent_takes_its_share_from_the_others(api: Api) -> None:
+    await sql(api, "UPDATE workers SET status = 'offline'")
+    first, first_h = await register(api, "hb-join1")
+    await sql(api, "UPDATE workers SET threads = 32 WHERE id = :i", i=first)
+    assert await rps_of(api, first, first_h) == pytest.approx(30.0)
+    joined, _ = await register(api, "hb-join2")
+    await sql(api, "UPDATE workers SET threads = 32 WHERE id = :i", i=joined)
+    assert await rps_of(api, first, first_h) == pytest.approx(15.0)
+
+
+async def test_a_disabled_agent_still_gets_a_valid_quota(api: Api) -> None:
+    await sql(api, "UPDATE workers SET status = 'offline'")
+    worker_id, headers = await register(api, "hb-disabled")
+    await sql(api, "UPDATE workers SET status = 'disabled' WHERE id = :i", i=worker_id)
+    quota = await rps_of(api, worker_id, headers)
+    assert 0 < quota <= 30.0
+
+
+async def disk_free_of(api: Api, worker_id: int) -> object:
+    return (await sql(api, "SELECT disk_free FROM workers WHERE id = :i", i=worker_id))[0][0]
+
+
+async def test_a_heartbeat_stores_the_free_space_and_keeps_it_when_not_sent(api: Api) -> None:
+    worker_id, headers = await register(api, "hb-disk")
+    assert await disk_free_of(api, worker_id) is None
+    await beat(api, worker_id, headers, resources={"disk_free": 7_000_000})
+    assert await disk_free_of(api, worker_id) == 7_000_000
+    await beat(api, worker_id, headers)
+    await beat(api, worker_id, headers, resources={"cpu_percent": 1.0})
+    assert await disk_free_of(api, worker_id) == 7_000_000
+    await beat(api, worker_id, headers, resources={"disk_free": 9_000_000})
+    assert await disk_free_of(api, worker_id) == 9_000_000
+
+
+async def test_the_lease_answer_is_wait_while_the_disk_is_nearly_full(api: Api) -> None:
+    worker_id, headers = await register(api, "hb-lease-disk")
+    await sql(api, "DELETE FROM jobs")
+    await sql(
+        api,
+        "INSERT INTO jobs (name, range_start, range_end, status) VALUES ('j', 0, 999, 'running')",
+    )
+    await sql(
+        api,
+        'INSERT INTO range_chunks (job_id, start, "end", next_id, status) '
+        "SELECT id, 0, 999, 0, 'pending' FROM jobs",
+    )
+    lease_url = f"/api/workers/{worker_id}/lease"
+
+    async def ask() -> dict[str, object]:
+        response = await api.client.post(
+            lease_url, json={"idempotency_key": fresh_key()}, headers=headers
+        )
+        return response.json()
+
+    await beat(api, worker_id, headers, resources={"disk_free": 5 * 1024 * 1024})
+    assert (await ask()).get("chunk") is None
+    await beat(api, worker_id, headers, resources={"disk_free": 5 * 1024**3})
+    assert (await ask())["chunk"] is not None
+
+
+async def test_a_new_thread_count_reaches_the_agent_in_the_next_heartbeat(api: Api) -> None:
+    await sql(api, "UPDATE workers SET status = 'offline'")
+    worker_id, headers = await register(api, "hb-threads")
+    before = (await beat(api, worker_id, headers)).json()
+    await sql(api, "UPDATE workers SET threads = 9 WHERE id = :i", i=worker_id)
+    after = (await beat(api, worker_id, headers)).json()
+    assert before["threads"] == 4
+    assert after["threads"] == 9
+
+
+async def test_a_thread_change_also_moves_the_rps_shares_at_once(api: Api) -> None:
+    await sql(api, "UPDATE workers SET status = 'offline'")
+    first, first_h = await register(api, "hb-share-a")
+    second, second_h = await register(api, "hb-share-b")
+    for worker_id in (first, second):
+        await sql(api, "UPDATE workers SET threads = 16 WHERE id = :i", i=worker_id)
+    assert (await beat(api, first, first_h)).json()["rps_quota"] == pytest.approx(15.0)
+
+    await sql(api, "UPDATE workers SET threads = 48 WHERE id = :i", i=second)
+    quota_first = (await beat(api, first, first_h)).json()["rps_quota"]
+    quota_second = (await beat(api, second, second_h)).json()["rps_quota"]
+    assert quota_first == pytest.approx(7.5)
+    assert quota_second == pytest.approx(22.5)

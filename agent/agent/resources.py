@@ -96,6 +96,7 @@ class ResourceCollector:
             swap_total=swap.total if swap else None,
             disk_used=disk.used if disk else None,
             disk_total=disk.total if disk else None,
+            disk_free=disk.free if disk else None,
             net_bytes_sent=net.bytes_sent if net else None,
             net_bytes_recv=net.bytes_recv if net else None,
             disk_read_bytes=disk_io.read_bytes if disk_io else None,
@@ -107,3 +108,31 @@ class ResourceCollector:
     async def snapshot_async(self) -> ResourceSnapshot:
         """Снимок в потоке: чтение системных счётчиков не должно тормозить цикл событий."""
         return await asyncio.to_thread(self.snapshot)
+
+
+class DiskGuard:
+    """Хватает ли места под новые файлы: свободно не меньше порога.
+
+    Координатор тоже не выдаёт блок агенту с малым местом, но он знает о диске по прошлому
+    heartbeat. Агент смотрит на диск сам прямо перед очередным блоком. Если место определить не
+    удалось, считаем, что его хватает: сбой метрики не должен останавливать работу.
+    """
+
+    def __init__(self, storage_path: Path, min_free_bytes: int) -> None:
+        self._storage_path = storage_path
+        self._min_free = min_free_bytes
+
+    @property
+    def min_free_bytes(self) -> int:
+        return self._min_free
+
+    def free_bytes(self) -> int | None:
+        usage = _safe(lambda: psutil.disk_usage(str(_existing_parent(self._storage_path))))
+        return None if usage is None else usage.free
+
+    def is_low(self) -> bool:
+        free = self.free_bytes()
+        return free is not None and free < self._min_free
+
+    async def is_low_async(self) -> bool:
+        return await asyncio.to_thread(self.is_low)

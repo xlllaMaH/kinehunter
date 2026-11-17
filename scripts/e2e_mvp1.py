@@ -23,7 +23,7 @@ from shared.statuses import ChunkStatus, ItemStatus, JobStatus
 from sqlalchemy import text
 
 sys.path.insert(0, str(Path(__file__).parent))
-from coordinator.domain.ranges import parse_range  # noqa: E402
+from coordinator.domain.ranges import IdRange, parse_range  # noqa: E402
 from create_job import create_job  # noqa: E402
 
 logger = logging.getLogger("e2e")
@@ -34,24 +34,48 @@ TIMEOUT_S = 300.0
 UNFINISHED = (ItemStatus.FOUND, ItemStatus.DOWNLOAD_QUEUED, ItemStatus.DOWNLOADING)
 
 
-def disk_files() -> tuple[dict[str, str], list[str]]:
-    """(путь → sha256 для video.mp4, лишние файлы) внутри хранилища агента."""
+WORKERS = ("worker-01", "worker-02", "worker-03")
+
+
+def _in_range(path: str, id_range: IdRange) -> bool:
+    """Путь вида `{корзина}/{id}/файл` относится к id нашего диапазона (чужие прогоны не мешают)."""
+    parts = path.split("/")
+    return len(parts) >= 3 and parts[1].isdigit() and int(parts[1]) in id_range
+
+
+def disk_files(id_range: IdRange) -> tuple[dict[str, str], list[str]]:
+    """(путь → sha256 для video.mp4, лишние файлы) в хранилищах всех агентов вместе.
+
+    Учитываются только файлы id из `id_range`: на дисках остаётся то, что скачали прежние
+    запуски и ручные проверки.
+    """
+    last = id_range.start if id_range.end is None else id_range.end
+    buckets = " ".join(f"./{b}" for b in range(id_range.start // 1_000_000, last // 1_000_000 + 1))
     command = (
-        "cd /data && find . -type f -name video.mp4 -exec sha256sum {} + ; "
-        "echo ---; find . -type f ! -name video.mp4 ! -name metadata.json"
+        f"cd /data && find {buckets} -type f -name video.mp4 -exec sha256sum {{}} + 2>/dev/null; "
+        f"echo ---; find {buckets} -type f ! -name video.mp4 ! -name metadata.json 2>/dev/null; "
+        "true"
     )
-    out = subprocess.run(
-        ["docker", "compose", "exec", "-T", "agent", "sh", "-c", command],
-        capture_output=True,
-        text=True,
-        check=True,
-    ).stdout
-    good, _, extra = out.partition("---\n")
-    files = {}
-    for line in good.splitlines():
-        sha, _, path = line.partition("  ")
-        files[path.removeprefix("./")] = sha
-    return files, [p.removeprefix("./") for p in extra.splitlines() if p]
+    files: dict[str, str] = {}
+    extras: list[str] = []
+    for worker in WORKERS:
+        out = subprocess.run(
+            ["docker", "compose", "exec", "-T", worker, "sh", "-c", command],
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout
+        good, _, extra = out.partition("---\n")
+        for line in good.splitlines():
+            sha, _, path = line.partition("  ")
+            if _in_range(path.removeprefix("./"), id_range):
+                files[path.removeprefix("./")] = sha
+        extras += [
+            p.removeprefix("./")
+            for p in extra.splitlines()
+            if p and _in_range(p.removeprefix("./"), id_range)
+        ]
+    return files, extras
 
 
 async def wait_until_done(session_factory, job_id: int) -> None:  # type: ignore[no-untyped-def]
@@ -103,7 +127,7 @@ async def main() -> int:
                 )
             ).all()
         by_id = {r.external_id: r for r in rows}
-        disk, extra = disk_files()
+        disk, extra = disk_files(parse_range(RANGE))
         problems += [f"unexpected file on disk: {p}" for p in extra]
 
         found = 0

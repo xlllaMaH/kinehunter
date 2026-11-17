@@ -5,7 +5,7 @@ from pathlib import Path
 import agent.resources as resources
 import psutil
 import pytest
-from agent.resources import ResourceCollector, read_cgroup_memory
+from agent.resources import DiskGuard, ResourceCollector, read_cgroup_memory
 from shared.protocol import ResourceSnapshot
 
 
@@ -65,7 +65,7 @@ async def test_the_async_snapshot_matches_the_sync_shape(tmp_path: Path) -> None
     [
         ("virtual_memory", ["memory_used", "memory_total"]),
         ("swap_memory", ["swap_used", "swap_total"]),
-        ("disk_usage", ["disk_used", "disk_total"]),
+        ("disk_usage", ["disk_used", "disk_total", "disk_free"]),
         ("net_io_counters", ["net_bytes_sent", "net_bytes_recv"]),
         ("disk_io_counters", ["disk_read_bytes", "disk_write_bytes"]),
         ("getloadavg", ["load_avg"]),
@@ -152,3 +152,53 @@ def test_without_a_container_limit_the_host_memory_is_used(
     monkeypatch.setattr(resources, "read_cgroup_memory", lambda: None)
     snap = collector.snapshot()
     assert snap.memory_total == psutil.virtual_memory().total
+
+
+def fake_usage(free: int):  # type: ignore[no-untyped-def]
+    from collections import namedtuple
+
+    Usage = namedtuple("Usage", "total used free percent")  # noqa: PYI024
+    return lambda path: Usage(10_000, 10_000 - free, free, 0.0)
+
+
+@pytest.mark.parametrize(("free", "low"), [(99, True), (100, False), (101, False), (0, True)])
+def test_the_disk_is_low_only_below_the_threshold(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, free: int, low: bool
+) -> None:
+    monkeypatch.setattr(psutil, "disk_usage", fake_usage(free))
+    guard = DiskGuard(tmp_path, 100)
+    assert guard.free_bytes() == free
+    assert guard.is_low() is low
+
+
+def test_an_unknown_disk_state_does_not_stop_the_work(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def broken(path: str) -> None:
+        raise OSError("no disk info")
+
+    monkeypatch.setattr(psutil, "disk_usage", broken)
+    guard = DiskGuard(tmp_path, 10**12)
+    assert guard.free_bytes() is None
+    assert guard.is_low() is False
+
+
+def test_a_not_yet_created_storage_is_measured_by_its_parent(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seen: list[str] = []
+
+    def spy(path: str):  # type: ignore[no-untyped-def]
+        seen.append(path)
+        return fake_usage(500)(path)
+
+    monkeypatch.setattr(psutil, "disk_usage", spy)
+    DiskGuard(tmp_path / "later" / "storage", 100).is_low()
+    assert seen == [str(tmp_path)]
+
+
+async def test_the_async_check_gives_the_same_answer(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(psutil, "disk_usage", fake_usage(5))
+    assert await DiskGuard(tmp_path, 100).is_low_async() is True

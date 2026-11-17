@@ -114,7 +114,7 @@ def test_service_requests_and_expected_do_not_count(client: TestClient) -> None:
     client.get("/_health")
     client.get(f"/_admin/expected/{video_id}")
     client.get("/abc/master.m3u8")
-    assert client.get("/_admin/stats").json() == {"total": 0, "ids": {}}
+    assert client.get("/_admin/stats").json() == {"total": 0, "ids": {}, "workers": {}}
 
 
 def test_the_total_is_the_sum_of_all_counters(client: TestClient) -> None:
@@ -143,3 +143,49 @@ def test_expected_has_no_stream_data_when_there_is_no_stream(client: TestClient)
     expected = client.get(f"/_admin/expected/{find_id(Outcome.NO_DOWNLOAD)}").json()
     assert expected["segments"] is None
     assert expected["slug"] and expected["uuid"]
+
+
+def test_the_worker_name_comes_from_the_header_or_is_unknown() -> None:
+    from mock.middleware.stats import UNKNOWN_WORKER, worker_from_headers
+
+    assert worker_from_headers([(b"X-Worker-Id", b"worker-02")]) == "worker-02"
+    assert worker_from_headers([(b"x-worker-id", b"  worker-02 ")]) == "worker-02"
+    assert worker_from_headers([]) == UNKNOWN_WORKER
+    assert worker_from_headers([(b"x-worker-id", b"")]) == UNKNOWN_WORKER
+    assert worker_from_headers([(b"x-worker-id", b"w" * 65)]) == UNKNOWN_WORKER
+    assert worker_from_headers([(b"x-worker-id", b"bad\x01name")]) == UNKNOWN_WORKER
+
+
+def test_stats_are_split_by_worker_and_the_totals_stay_the_same(client: TestClient) -> None:
+    video_id = find_id(Outcome.FOUND)
+    for worker, times in (("worker-01", 2), ("worker-02", 1)):
+        for _ in range(times):
+            client.get(f"/{video_id}/master.m3u8", headers={"X-Worker-Id": worker})
+    client.get(f"/{video_id}/master.m3u8")
+
+    stats = client.get("/_admin/stats").json()
+    assert stats["total"] == 4
+    assert stats["ids"][str(video_id)]["manifest"] == {"200": 4}
+    workers = stats["workers"]
+    assert list(workers) == ["unknown", "worker-01", "worker-02"]
+    assert workers["worker-01"]["total"] == 2
+    assert workers["worker-02"]["ids"][str(video_id)]["manifest"] == {"200": 1}
+    assert workers["unknown"]["total"] == 1
+
+
+def test_a_duplicate_across_workers_is_visible_per_id(client: TestClient) -> None:
+    video_id = find_id(Outcome.FOUND)
+    for worker in ("worker-01", "worker-03"):
+        client.get(f"/{video_id}/seg/360/0.ts", headers={"X-Worker-Id": worker})
+    holders = [
+        name
+        for name, part in client.get("/_admin/stats").json()["workers"].items()
+        if str(video_id) in part["ids"]
+    ]
+    assert holders == ["worker-01", "worker-03"]
+
+
+def test_reset_clears_the_per_worker_stats_too(client: TestClient) -> None:
+    client.get("/1", headers={"X-Worker-Id": "worker-01"}, follow_redirects=False)
+    assert client.post("/_admin/reset").status_code == 200
+    assert client.get("/_admin/stats").json()["workers"] == {}

@@ -1,15 +1,17 @@
 """Загрузки: разрешение на скачивание (claim) и завершение (done). Коммитит вызывающий код."""
 
+from collections.abc import Sequence
 from dataclasses import dataclass
+from datetime import timedelta
 from enum import StrEnum
 
-from shared.statuses import DownloadStatus, ItemStatus
-from sqlalchemy import select, update
+from shared.statuses import DownloadStatus, ItemStatus, JobStatus
+from sqlalchemy import and_, func, or_, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.sql import text
 
-from coordinator.db.models import Download, File, Item
+from coordinator.db.models import Download, File, Item, Job, MediaMetadata
 from coordinator.domain.states import ITEM_RANK
 
 _DOWNLOADABLE = frozenset({ItemStatus.FOUND, ItemStatus.DOWNLOAD_QUEUED, ItemStatus.DOWNLOADING})
@@ -170,3 +172,127 @@ async def item_context(session: AsyncSession, download_id: int) -> tuple[int, in
         )
     ).one_or_none()
     return None if row is None else (row.job_id, row.external_id)
+
+
+async def touch_active(
+    session: AsyncSession, *, worker_id: int, reported: Sequence[tuple[int, int]]
+) -> int:
+    """Отмечает живые загрузки агента по его heartbeat: (item_id, bytes_done) из его отчёта.
+
+    Это сигнал «агент ещё качает»: пока он приходит, `updated_at` свежий и reaper загрузку не
+    трогает. Чужие, уже завершённые и неизвестные загрузки игнорируются. Возвращает число
+    отмеченных.
+    """
+    touched = 0
+    for item_id, bytes_done in reported:
+        result = await session.execute(
+            update(Download)
+            .where(
+                Download.item_id == item_id,
+                Download.worker_id == worker_id,
+                Download.status == DownloadStatus.DOWNLOADING,
+            )
+            .values(
+                bytes_done=func.greatest(Download.bytes_done, bytes_done),
+                updated_at=func.clock_timestamp(),
+            )
+            .execution_options(synchronize_session=False)
+        )
+        touched += result.rowcount  # type: ignore[attr-defined]
+    return touched
+
+
+async def fail_stale(
+    session: AsyncSession, *, stale_for_s: float, max_attempts: int
+) -> list[tuple[int, int, int | None]]:
+    """Загрузки, о которых агент давно не сообщает, переводит в failed (reaper).
+
+    Это упавший, перезапущенный или потерявший связь агент: загрузка осталась `downloading`, а
+    качает её никто. Элемент возвращается в `download_queued`, чтобы файл можно было взять снова
+    (claim это разрешает). Если неудачных попыток по элементу уже `max_attempts`, он становится
+    `failed`: видео, которое не качается ни у кого, не должно ходить по кругу вечно. Возвращает
+    (download_id, item_id, worker_id) потерянных загрузок.
+    """
+    if max_attempts < 1:
+        raise ValueError("max_attempts must be at least 1")
+    rows = (
+        await session.execute(
+            update(Download)
+            .where(
+                Download.status == DownloadStatus.DOWNLOADING,
+                Download.updated_at < func.clock_timestamp() - timedelta(seconds=stale_for_s),
+            )
+            .values(status=DownloadStatus.FAILED)
+            .returning(Download.id, Download.item_id, Download.worker_id)
+            .execution_options(synchronize_session=False)
+        )
+    ).all()
+    if rows:
+        item_ids = [r.item_id for r in rows]
+        failures = dict(
+            (
+                await session.execute(
+                    select(Download.item_id, func.count())
+                    .where(Download.item_id.in_(item_ids), Download.status == DownloadStatus.FAILED)
+                    .group_by(Download.item_id)
+                )
+            ).all()
+        )
+        exhausted = [i for i in item_ids if failures.get(i, 0) >= max_attempts]
+        retry = [i for i in item_ids if i not in set(exhausted)]
+        for ids, status in ((exhausted, ItemStatus.FAILED), (retry, ItemStatus.DOWNLOAD_QUEUED)):
+            if ids:
+                await session.execute(
+                    update(Item)
+                    .where(Item.id.in_(ids), Item.status == ItemStatus.DOWNLOADING)
+                    .values(status=status)
+                    .execution_options(synchronize_session=False)
+                )
+    return [(r.id, r.item_id, r.worker_id) for r in rows]
+
+
+@dataclass(frozen=True)
+class Orphan:
+    """Элемент, чью загрузку никто не ведёт: агент ставит его в свою очередь."""
+
+    item_id: int
+    external_id: int
+    manifest_url: str
+    title: str | None
+
+
+async def orphans(session: AsyncSession, *, limit: int, found_older_than_s: float) -> list[Orphan]:
+    """Элементы выполняющихся заданий, которые надо скачать, но которых никто не качает.
+
+    Два случая. `download_queued`: загрузку потерял reaper (агент упал или пропал). `found`
+    старше `found_older_than_s`: агент нашёл видео и пропал, не успев начать скачивание; более
+    свежие `found` ещё стоят в очереди у нашедшего их агента, их не отбираем. Элемент без ссылки
+    на файл не годится. Скачанные и качаемые прямо сейчас пропускаются; если два агента получат
+    один элемент, `claim` пропустит только одного.
+    """
+    busy = (
+        select(Download.id)
+        .where(
+            Download.item_id == Item.id,
+            Download.status.in_([DownloadStatus.DOWNLOADING, DownloadStatus.COMPLETED]),
+        )
+        .exists()
+    )
+    old_found = and_(
+        Item.status == ItemStatus.FOUND,
+        Item.updated_at < func.clock_timestamp() - timedelta(seconds=found_older_than_s),
+    )
+    rows = await session.execute(
+        select(Item.id, Item.external_id, MediaMetadata.file_url, MediaMetadata.title)
+        .join(Job, Job.id == Item.job_id)
+        .join(MediaMetadata, MediaMetadata.item_id == Item.id)
+        .where(
+            Job.status == JobStatus.RUNNING,
+            or_(Item.status == ItemStatus.DOWNLOAD_QUEUED, old_found),
+            MediaMetadata.file_url.is_not(None),
+            ~busy,
+        )
+        .order_by(Item.id)
+        .limit(limit)
+    )
+    return [Orphan(r.id, r.external_id, r.file_url, r.title) for r in rows]

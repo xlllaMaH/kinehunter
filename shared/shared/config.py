@@ -53,10 +53,14 @@ def host_is_allowed(host: str, allowed: frozenset[str]) -> bool:
     )
 
 
+def is_mock_target(url: str) -> bool:
+    """Цель это наш мок (хост `mock`), а не настоящий сайт."""
+    return (urlsplit(url).hostname or "").lower() == MOCK_HOST
+
+
 def rps_ceiling(url: str) -> float:
     """Потолок RPS для цели: мок получает HARD_MAX_RPS, любой другой хост REAL_HOST_MAX_RPS."""
-    host = (urlsplit(url).hostname or "").lower()
-    return HARD_MAX_RPS if host == MOCK_HOST else min(HARD_MAX_RPS, REAL_HOST_MAX_RPS)
+    return HARD_MAX_RPS if is_mock_target(url) else min(HARD_MAX_RPS, REAL_HOST_MAX_RPS)
 
 
 def clamp_rps(requested: float, ceiling: float = HARD_MAX_RPS) -> float:
