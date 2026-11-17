@@ -17,6 +17,7 @@ import { useAuth } from "../auth/AuthContext";
 import { ROLE_LABELS } from "../auth/roles";
 import { NAV_ITEMS } from "../nav";
 import { Placeholder } from "../pages/Placeholder";
+import { LiveBadge } from "../stream/LiveBadge";
 
 const SCHEMES = ["auto", "light", "dark"] as const;
 const SCHEME_ICON = { auto: "◐", light: "☀", dark: "☾" } as const;
@@ -58,6 +59,7 @@ export function Shell() {
             </Title>
           </Group>
           <Group gap="xs" wrap="nowrap">
+            <LiveBadge />
             <ColorSchemeToggle />
             <Text size="sm" visibleFrom="xs">
               {user?.username}

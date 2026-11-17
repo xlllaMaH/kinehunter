@@ -1,12 +1,15 @@
 import { screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { App } from "./App";
 import { api } from "./api/client";
 import { setCsrfToken } from "./api/csrf";
+import { FakeEventSource } from "./test/fakeEventSource";
 import { empty, json, mockFetch, user } from "./test/fetchMock";
 import { renderWithProviders } from "./test/render";
+
+beforeEach(() => FakeEventSource.install());
 
 afterEach(() => {
   setCsrfToken(null);
