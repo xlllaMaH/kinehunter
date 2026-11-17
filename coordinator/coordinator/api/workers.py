@@ -59,21 +59,24 @@ def _check_enrollment_key(settings: Settings, supplied: str | None) -> None:
 async def register(
     body: RegisterRequest,
     request: Request,
-    session: SessionDep,
     enrollment_key: Annotated[str | None, Header(alias="X-Enrollment-Key")] = None,
 ) -> RegisterResponse:
     """Находит или создаёт агента по имени и выдаёт новый токен.
 
     Повторная регистрация того же агента выдаёт новый токен, а старый перестаёт работать.
+    Запись коммитится до ответа (своя транзакция, а не общая на запрос): общая закрывается уже
+    после отправки ответа, и агент успевал прийти с новым токеном раньше коммита, получал 401,
+    регистрировался снова и отзывал только что выданный токен. Под нагрузкой цикл не кончался.
     """
     settings: Settings = request.app.state.settings
     _check_enrollment_key(settings, enrollment_key)
-    registration = await workers.register(
-        session, name=body.name, threads=body.threads, version=body.version
-    )
-    worker_id = registration.worker.id
-    token, token_hash = issue_token(worker_id)
-    await workers.set_token_hash(session, worker_id, token_hash)
+    async with request.app.state.session_factory() as session, session.begin():
+        registration = await workers.register(
+            session, name=body.name, threads=body.threads, version=body.version
+        )
+        worker_id = registration.worker.id
+        token, token_hash = issue_token(worker_id)
+        await workers.set_token_hash(session, worker_id, token_hash)
     return RegisterResponse(
         worker_id=worker_id, token=token, heartbeat_interval_s=settings.heartbeat_interval_s
     )
