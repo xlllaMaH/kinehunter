@@ -620,7 +620,7 @@ SIGTERM: перестать брать новое, отправить после
 **Демо-хосты и ключи**
 
 - [x] **9.01** Образ демо-хоста (Python, systemd, sshd, ffmpeg, пользователь `deploy` с `sudo`) и профиль compose `ssh-hosts`: host-01…03
-- [ ] **9.02** SSH-ключи демо-хостов через Docker secrets (`make ssh-keys`, ключи в `deploy/ssh/` вне git)
+- [x] **9.02** SSH-ключи демо-хостов через Docker secrets (`make ssh-keys`, ключи в `deploy/ssh/` вне git)
 
 **Серверы в координаторе**
 

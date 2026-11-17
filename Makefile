@@ -1,7 +1,7 @@
 SHELL := bash
 .DEFAULT_GOAL := help
 
-.PHONY: help install up up-real up-obs up-real-obs check-alerts down logs lint lint-py lint-front fmt test test-py test-front front-install front-build front-dev api-gen migrate seed e2e e2e2 stop-worker-02 start-worker-02 certs certs-renew
+.PHONY: help install up up-real up-obs up-real-obs check-alerts ssh-keys up-hosts down logs lint lint-py lint-front fmt test test-py test-front front-install front-build front-dev api-gen migrate seed e2e e2e2 stop-worker-02 start-worker-02 certs certs-renew
 
 help: ## Показать список команд
 	@grep -E '^[a-z0-9-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  make %-16s %s\n", $$1, $$2}'
@@ -43,8 +43,16 @@ up-real-obs: .env deploy/certs/server.crt ## То же на настоящем k
 check-alerts: ## Проверить правила тревог Prometheus и их тесты (promtool из образа Prometheus)
 	docker compose --profile observability run --rm --no-deps --entrypoint sh -v "$(CURDIR)/deploy/prometheus:/p:ro" prometheus -c "promtool check rules /p/rules/alerts.yml && cd /p/tests && promtool test rules alerts_test.yml"
 
+ssh-keys: ## Создать SSH-ключ координатора для демо-хостов (deploy/ssh/, вне git; существующий не трогает)
+	@mkdir -p deploy/ssh
+	@test -f deploy/ssh/id_ed25519 || ssh-keygen -q -t ed25519 -N "" -C "vd-coordinator-demo" -f deploy/ssh/id_ed25519
+	@echo "ключ: deploy/ssh/id_ed25519 (публичный: deploy/ssh/id_ed25519.pub)"
+
+up-hosts: ssh-keys ## Поднять демо-хосты host-01..03 для деплоя агента по SSH (профиль ssh-hosts)
+	docker compose --profile ssh-hosts up -d --wait host-01 host-02 host-03
+
 down: ## Остановить стенд (данные БД сохраняются)
-	docker compose --profile observability down
+	docker compose --profile observability --profile ssh-hosts down
 
 logs: ## Логи сервисов (Ctrl+C — выйти)
 	docker compose logs -f --tail=100
