@@ -51,3 +51,22 @@ class JobOut(ApiModel):
     finished_at: datetime | None
     created_at: datetime
     updated_at: datetime
+
+
+class JobProgress(ApiModel):
+    ids_total: int | None  # None: диапазон бесконечный
+    ids_processed: int
+    percent: float | None  # None: процент не определён (бесконечный диапазон)
+    chunks: dict[str, int]  # блоки по статусам
+    items: dict[str, int]  # найденные результаты по статусам
+
+
+class JobDetail(JobOut):
+    progress: JobProgress
+
+
+class JobPage(ApiModel):
+    items: list[JobDetail]
+    total: int
+    limit: int
+    offset: int
