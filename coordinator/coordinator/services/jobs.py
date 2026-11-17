@@ -12,7 +12,7 @@ from typing import Any
 
 from shared.protocol import MAX_THREADS
 from shared.statuses import ChunkStatus, ItemStatus, JobStatus
-from sqlalchemy import func, select
+from sqlalchemy import func, select, text, tuple_, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from coordinator.db.models import Item, Job, JobWorker, RangeChunk, Worker
@@ -402,6 +402,139 @@ async def evaluate_running_jobs(session: AsyncSession) -> list[tuple[int, JobSta
     return changed
 
 
+# Повтор можно просить, пока задание живо: у завершённого блоки уже никто не возьмёт
+_RETRYABLE_JOBS = frozenset(
+    {JobStatus.CREATED, JobStatus.RUNNING, JobStatus.PAUSING, JobStatus.PAUSED, JobStatus.STOPPED}
+)
+_RETRY_STATUSES = (ItemStatus.FAILED, ItemStatus.CANCELLED)
+# Сколько ошибочных id повторяем за один запрос (остальные при следующем)
+MAX_RETRY_ITEMS = 100_000
+
+
+@dataclass(frozen=True)
+class RetryResult:
+    items_reset: int  # элементов вернулось в pending
+    chunks_created: int  # новых блоков под ошибочные id
+    chunks_reset: int  # упавших блоков вернулось в очередь
+    skipped: int  # id, для которых блок создать не удалось
+
+
+async def _failed_runs(session: AsyncSession, job_id: int) -> list[tuple[int, int]]:
+    """Ошибочные id подряд, как отрезки [a, b] (ограничено `MAX_RETRY_ITEMS` id)."""
+    rows = await session.execute(
+        text(
+            "SELECT min(external_id), max(external_id) FROM ("
+            "  SELECT external_id, external_id - row_number() OVER (ORDER BY external_id) AS grp"
+            "  FROM (SELECT external_id FROM items WHERE job_id = :j AND status = ANY(:st)"
+            "        ORDER BY external_id LIMIT :lim) AS failed"
+            ") AS islands GROUP BY grp ORDER BY 1"
+        ),
+        {"j": job_id, "st": [x.value for x in _RETRY_STATUSES], "lim": MAX_RETRY_ITEMS},
+    )
+    return [(int(a), int(b)) for a, b in rows]
+
+
+def _split(runs: list[tuple[int, int]], size: int) -> list[tuple[int, int]]:
+    out = []
+    for a, b in runs:
+        while a <= b:
+            end = min(b, a + size - 1)
+            out.append((a, end))
+            a = end + 1
+    return out
+
+
+async def retry_failed(
+    session: AsyncSession, job_id: int, *, user_id: int | None = None
+) -> RetryResult:
+    """Повторяет ошибочные (failed, cancelled) элементы задания.
+
+    Упавшие блоки возвращаются в очередь, а для остальных ошибочных id создаются небольшие блоки
+    (они могут перекрывать закрытые блоки: закрытый блок уже не откроешь). Элементы становятся
+    pending и проверяются заново. Завершённому заданию повтор недоступен (`JobConflictError`):
+    его блоки уже никто не выдаёт.
+    """
+    job = await get_for_update(session, job_id)
+    if job.status not in _RETRYABLE_JOBS:
+        raise JobConflictError(
+            f"job is {job.status.value}, failed items can only be retried while the job is "
+            "not finished"
+        )
+    # 1. упавшие блоки: обратно в очередь с чистыми попытками, их элементы тоже
+    reset_chunks = (
+        await session.execute(
+            update(RangeChunk)
+            .where(RangeChunk.job_id == job_id, RangeChunk.status == ChunkStatus.FAILED)
+            .values(status=ChunkStatus.PENDING, attempt=0, leased_by=None, lease_expires_at=None)
+            .returning(RangeChunk.start, RangeChunk.end)
+            .execution_options(synchronize_session=False)
+        )
+    ).all()
+    items_reset = 0
+    for start, end in reset_chunks:
+        res = await session.execute(
+            update(Item)
+            .where(
+                Item.job_id == job_id,
+                Item.external_id.between(start, end),
+                Item.status.in_(_RETRY_STATUSES),
+            )
+            .values(status=ItemStatus.PENDING, attempts=0, error=None)
+            .execution_options(synchronize_session=False)
+        )
+        items_reset += res.rowcount or 0  # type: ignore[attr-defined]
+
+    # 2. остальные ошибочные id: новые блоки по chunk_size
+    specs = _split(await _failed_runs(session, job_id), job.chunk_size)
+    created = skipped = 0
+    for batch_start in range(0, len(specs), 1000):
+        batch = specs[batch_start : batch_start + 1000]
+        taken = set(
+            (r.start, r.end)
+            for r in await session.execute(
+                select(RangeChunk.start, RangeChunk.end).where(
+                    RangeChunk.job_id == job_id,
+                    tuple_(RangeChunk.start, RangeChunk.end).in_(batch),
+                )
+            )
+        )
+        for a, b in batch:
+            pieces = [(a, b)]
+            if (a, b) in taken:
+                # такой блок уже есть (и он закрыт): режем пополам, чтобы границы отличались
+                if a == b:
+                    skipped += 1
+                    continue
+                mid = (a + b) // 2
+                pieces = [(a, mid), (mid + 1, b)]
+            for pa, pb in pieces:
+                inserted = await chunks.create_unchecked(session, job_id, pa, pb)
+                created += inserted
+                skipped += 0 if inserted else pb - pa + 1
+                if inserted:
+                    res = await session.execute(
+                        update(Item)
+                        .where(
+                            Item.job_id == job_id,
+                            Item.external_id.between(pa, pb),
+                            Item.status.in_(_RETRY_STATUSES),
+                        )
+                        .values(status=ItemStatus.PENDING, attempts=0, error=None)
+                        .execution_options(synchronize_session=False)
+                    )
+                    items_reset += res.rowcount or 0  # type: ignore[attr-defined]
+    if items_reset or created or reset_chunks:
+        await events.record(
+            session,
+            operation="job.retry_failed",
+            result=OperationResult.SUCCESS,
+            job_id=job_id,
+            message=f"{items_reset} items, {created} new chunks, {len(reset_chunks)} chunks reset",
+            details={"user_id": user_id, "skipped": skipped},
+        )
+    return RetryResult(items_reset, created, len(reset_chunks), skipped)
+
+
 # У этих заданий лимиты уже не имеют смысла
 _LOCKED = frozenset({JobStatus.COMPLETED, JobStatus.FAILED})
 
@@ -474,6 +607,9 @@ async def worker_settings(session: AsyncSession, worker: Worker) -> tuple[int, f
 
 
 __all__ = [
+    "MAX_RETRY_ITEMS",
+    "RetryResult",
+    "retry_failed",
     "evaluate_running_jobs",
     "stop_job",
     "pause_job",

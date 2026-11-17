@@ -22,6 +22,7 @@ from coordinator.api.schemas import (
     JobPatchRequest,
     JobProgress,
     JobWorkerOut,
+    RetryOut,
 )
 from coordinator.db.models import Job, JobWorker
 from coordinator.db.repo import jobs as jobs_repo
@@ -257,4 +258,21 @@ async def list_items(
         total=await jobs_repo.count_items(session, job_id, flt),
         limit=limit,
         offset=offset,
+    )
+
+
+@router.post("/{job_id}/items/retry", response_model=RetryOut)
+async def retry_failed_items(job_id: int, session: SessionDep) -> RetryOut:
+    """Повторяет ошибочные элементы: они проверяются заново (недоступно завершённому заданию)."""
+    try:
+        result = await jobs_service.retry_failed(session, job_id)
+    except jobs_service.JobNotFoundError as exc:
+        raise ApiError(404, "job_not_found", str(exc)) from exc
+    except jobs_service.JobConflictError as exc:
+        raise _conflict(exc) from exc
+    return RetryOut(
+        items_reset=result.items_reset,
+        chunks_created=result.chunks_created,
+        chunks_reset=result.chunks_reset,
+        skipped=result.skipped,
     )

@@ -100,3 +100,10 @@ class ItemPage(ApiModel):
     total: int
     limit: int
     offset: int
+
+
+class RetryOut(ApiModel):
+    items_reset: int
+    chunks_created: int
+    chunks_reset: int
+    skipped: int

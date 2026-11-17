@@ -110,6 +110,20 @@ async def create_many(session: AsyncSession, job_id: int, specs: Sequence[ChunkS
     return created
 
 
+async def create_unchecked(session: AsyncSession, job_id: int, start: int, end: int) -> int:
+    """Один блок без проверки перекрытия: повтор ошибочных id ложится поверх закрытых блоков.
+
+    Возвращает 1, если блок создан, 0, если точно такой уже есть.
+    """
+    stmt = (
+        insert(RangeChunk)
+        .values(job_id=job_id, start=start, end=end, next_id=start)
+        .on_conflict_do_nothing(constraint="uq_range_chunks_job_id_start_end")
+        .returning(RangeChunk.id)
+    )
+    return len((await session.execute(stmt)).all())
+
+
 def _job_is_open_to(worker_id: int):
     """Задание выполняется и либо открыто всем агентам, либо агент в его списке (job_workers)."""
     has_list = exists().where(JobWorker.job_id == Job.id)
