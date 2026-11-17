@@ -1659,6 +1659,7 @@ version = "0.1.0"
 source = { editable = "agent" }
 dependencies = [
     { name = "httpx" },
+    { name = "prometheus-client" },
     { name = "psutil" },
     { name = "pydantic-settings" },
     { name = "vd-shared" },
@@ -1667,6 +1668,7 @@ dependencies = [
 [package.metadata]
 requires-dist = [
     { name = "httpx", specifier = ">=0.28.1" },
+    { name = "prometheus-client", specifier = ">=0.26.0" },
     { name = "psutil", specifier = ">=7.2.2" },
     { name = "pydantic-settings", specifier = ">=2.16.1" },
     { name = "vd-shared", editable = "shared" },

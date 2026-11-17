@@ -10,7 +10,9 @@ from contextlib import suppress
 import httpx
 from pydantic import ValidationError
 from shared.config import HARD_MAX_RPS, is_mock_target, rps_ceiling
+from shared.protocol import ResourceSnapshot
 
+from agent import metrics
 from agent.blockproc import BlockContext
 from agent.breaker import Breaker
 from agent.client import CoordinatorClient
@@ -21,7 +23,7 @@ from agent.downloadq import DownloadQueue
 from agent.heartbeat import AgentState, heartbeat_loop
 from agent.pickup import pickup_loop
 from agent.ratelimit import RateLimiter, ShareLimiter
-from agent.registration import RegistrationRefusedError, register
+from agent.registration import RegistrationRefusedError, agent_version, register
 from agent.resources import DiskGuard, ResourceCollector
 from agent.runtime import until_stopped
 from agent.storage import cleanup_partials
@@ -154,6 +156,13 @@ async def serve(
             stop=stop,
             max_height=settings.download_max_height,
         )
+        metrics.set_active_downloads_source(lambda: len(download_ctx.progress))
+
+        async def recorded_resources() -> ResourceSnapshot:
+            snapshot = await collector.snapshot_async()
+            metrics.record_resources(snapshot)
+            return snapshot
+
         refused: RegistrationRefusedError | None = None
         try:
             async with asyncio.TaskGroup() as group:
@@ -162,7 +171,7 @@ async def serve(
                         client,
                         state,
                         stop,
-                        resources=collector.snapshot_async,
+                        resources=recorded_resources,
                         downloads=lambda: active_downloads(download_ctx),
                         reregister=reregister,
                     )
@@ -213,6 +222,9 @@ def main() -> int:
         return 2
     configure_logging(settings.log_level, service=f"agent:{settings.worker_name}")
     logs.register_secret(settings.enrollment_key.get_secret_value())
+    metrics.serve_metrics(
+        settings.metrics_port, worker=settings.worker_name, version=agent_version()
+    )
     try:
         with suppress(KeyboardInterrupt):
             asyncio.run(run(settings))

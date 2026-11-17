@@ -10,6 +10,7 @@ import logging
 
 from shared.protocol import ActiveDownload
 
+from agent import metrics
 from agent.downloader import DownloadContext, DownloadOutcome, process_download
 from agent.downloadq import DownloadQueue
 
@@ -36,6 +37,7 @@ async def download_loop(ctx: DownloadContext, queue: DownloadQueue) -> None:
             outcome = DownloadOutcome.FAILED
         finally:
             queue.task_done()
+        metrics.DOWNLOADS.labels(outcome.value).inc()
         logger.info("download %d: %s", job.external_id, outcome.value)
         if outcome in (DownloadOutcome.FAILED, DownloadOutcome.ABORTED, DownloadOutcome.STOPPED):
             queue.forget(job.item_id)
