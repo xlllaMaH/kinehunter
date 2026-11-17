@@ -227,6 +227,46 @@ services:
     volumes:
       - ./deploy/certs/server.crt:/certs/ca.crt:ro
 
+  # ---- Наблюдаемость (этап 8): метрики, логи, дашборды. Профиль observability: обычный `make up`
+  # и тесты эти сервисы не поднимают. Запуск: `make up-obs`. Все порты внутри сети compose;
+  # наружу (на 127.0.0.1) выходят только Prometheus и Grafana.
+
+  # node_exporter рядом с каждым агентом (8.03). Процессор, память, нагрузка и сеть он берёт у
+  # виртуальной машины Docker (общие для всех контейнеров), а занятое место тома агента видит
+  # только там, где том монтируется (worker-01, worker-02). Хранилище worker-03 это tmpfs, его
+  # место смотрим по метрикам самого агента (vd_agent_disk_*). Образ закреплён по digest.
+  node-exporter-01: &node-exporter
+    image: prom/node-exporter:v1.12.1@sha256:1b4e4438faca4dd7e001dd445d161a4a2091b0fededa84093b3a8dfeae1f1be0
+    profiles: [observability]
+    command:
+      - --collector.disable-defaults
+      - --collector.cpu
+      - --collector.meminfo
+      - --collector.loadavg
+      - --collector.netdev
+      - --collector.filesystem
+      - --collector.filesystem.mount-points-include=^/data$$
+      - --web.listen-address=:9100
+    mem_limit: 64m
+    expose:
+      - "9100"
+    volumes:
+      - worker-01-data:/data:ro
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:9100/metrics"]
+      interval: 10s
+      timeout: 3s
+      retries: 6
+
+  node-exporter-02:
+    <<: *node-exporter
+    volumes:
+      - worker-02-data:/data:ro
+
+  node-exporter-03:
+    <<: *node-exporter
+    volumes: []
+
 volumes:
   postgres-data:
   worker-01-data:
