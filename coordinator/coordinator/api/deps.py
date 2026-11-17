@@ -137,6 +137,7 @@ async def current_user(
     user = await load_user(session, claims.user_id, claims.csrf)
     if user is None:
         raise ApiError(401, "not_authenticated", "login required")
+    request.state.audit_user = user  # аудит увидит и отказ по CSRF или роли
     check_csrf(request, claims)
     return user
 

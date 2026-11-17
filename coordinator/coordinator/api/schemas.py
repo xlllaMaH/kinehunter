@@ -3,7 +3,7 @@
 from datetime import datetime
 from typing import Annotated, Any
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 from shared.protocol import MAX_THREADS, CleanLine
 from shared.statuses import ItemStatus, JobStatus, WorkerStatus
 
@@ -170,3 +170,28 @@ class UserOut(ApiModel):
     roles: list[str]
     # токен для заголовка X-CSRF-Token на изменяющих запросах (тот же лежит в cookie csrf_token)
     csrf_token: str
+
+
+class AuditOut(ApiModel):
+    id: int
+    ts: datetime
+    user_id: int | None
+    username: str | None
+    action: str
+    target_type: str | None
+    target_id: str | None
+    result: OperationResult
+    ip: str | None
+    details: dict[str, Any] | None
+
+    @field_validator("ip", mode="before")
+    @classmethod
+    def _ip_as_text(cls, value: object) -> object:
+        return None if value is None else str(value)  # Postgres INET приходит объектом адреса
+
+
+class AuditPage(ApiModel):
+    items: list[AuditOut]
+    total: int
+    limit: int
+    offset: int

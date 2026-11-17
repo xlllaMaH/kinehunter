@@ -75,6 +75,7 @@ async def login(
         raise ApiError(503, "auth_disabled", "login is not configured")
     redis: Redis = request.app.state.redis
     username = body.username.strip().lower()
+    request.state.audit_username = username  # пишется и при неудачном входе
     key = _fail_key(request, username)
     if await _locked(redis, key, settings.login_max_failures):
         raise ApiError(
@@ -98,6 +99,7 @@ async def login(
         logger.warning("login: cannot reset the failure counter: %s", type(exc).__name__)
     loaded = await load_user(session, user.id)
     assert loaded is not None
+    request.state.audit_user = loaded
     csrf = auth.new_csrf_token()
     set_login_cookie(response, settings, auth.create_token(settings, user.id, csrf=csrf), csrf)
     return UserOut(
