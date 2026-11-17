@@ -306,9 +306,32 @@ services:
     # В образе нет ни shell, ни wget: проверки здоровья изнутри нет. Готовность: GET /ready (после
     # старта до минуты-двух Loki отвечает 503, потом ready).
 
+  # Grafana Alloy (8.06): собирает логи контейнеров этого стенда в Loki. Сокет Docker смонтирован
+  # только для чтения (флаг :ro защищает файл сокета; сам Alloy просит у Docker только список
+  # контейнеров и логи). Телеметрия выключена. Работает только в профиле observability.
+  alloy:
+    image: grafana/alloy:v1.22.0@sha256:9acc2529bc1edb7f5b2bd801dd8334ebc80c158e3a9e5526ecd7c9a273d43189
+    profiles: [observability]
+    command:
+      - run
+      - /etc/alloy/config.alloy
+      - --storage.path=/var/lib/alloy/data
+      - --server.http.listen-addr=0.0.0.0:12345
+      - --disable-reporting
+    mem_limit: 256m
+    expose:
+      - "12345"
+    volumes:
+      - ./deploy/alloy/config.alloy:/etc/alloy/config.alloy:ro
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - alloy-data:/var/lib/alloy/data
+    depends_on:
+      - loki
+
 volumes:
   postgres-data:
   worker-01-data:
   worker-02-data:
   prometheus-data:
   loki-data:
+  alloy-data:
