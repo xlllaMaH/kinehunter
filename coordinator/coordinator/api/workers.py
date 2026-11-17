@@ -307,7 +307,10 @@ async def queued_downloads(
     if worker.status is WorkerStatus.DISABLED or low_disk:
         return QueuedDownloadsResponse()
     found = await downloads.orphans(
-        session, limit=body.limit, found_older_than_s=settings.orphan_found_after_s
+        session,
+        worker_id=worker.id,
+        limit=body.limit,
+        found_older_than_s=settings.orphan_found_after_s,
     )
     return QueuedDownloadsResponse(
         items=[
