@@ -20,3 +20,16 @@ class OperationResult(StrEnum):
     SUCCESS = "success"
     FAILURE = "failure"
     DENIED = "denied"  # отказ по правам
+
+
+class ServerAuthType(StrEnum):
+    KEY = "key"  # закрытый SSH-ключ (с парольной фразой или без)
+    PASSWORD = "password"  # пароль пользователя
+
+
+class ServerStatus(StrEnum):
+    NEW = "new"  # добавлен, ещё не проверялся
+    CHECKED = "checked"  # соединение и требования проверены, агента нет
+    DEPLOYING = "deploying"  # идёт деплой
+    DEPLOYED = "deployed"  # агент установлен и зарегистрировался
+    FAILED = "failed"  # проверка или деплой закончились ошибкой (см. last_error)

@@ -29,7 +29,13 @@ from sqlalchemy import (
 from sqlalchemy.dialects.postgresql import INET, JSONB
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
-from coordinator.domain.enums import EventLevel, OperationResult, RoleName
+from coordinator.domain.enums import (
+    EventLevel,
+    OperationResult,
+    RoleName,
+    ServerAuthType,
+    ServerStatus,
+)
 
 # Единые имена ограничений и индексов: Alembic не придумывает их сам, миграции предсказуемы.
 NAMING_CONVENTION = {
@@ -388,3 +394,52 @@ class AuditLog(Model):
     result: Mapped[OperationResult] = mapped_column(status_enum(OperationResult, "audit_result"))
     ip: Mapped[str | None] = mapped_column(INET)
     details: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
+
+
+class Server(Model):
+    """Сервер, куда координатор по SSH ставит агента (этап 9).
+
+    Доступ (пароль или SSH-ключ) только зашифрованный (`secret_enc`, см. credentials.py) и
+    никогда не отдаётся API. Отпечаток хоста пинится: подтверждённый ключ в `host_key`,
+    увиденный в последний раз и ещё не подтверждённый в `pending_host_key`.
+    """
+
+    __tablename__ = "servers"
+    __table_args__ = (
+        CheckConstraint(column("port").between(1, 65535), name="port_range"),
+        CheckConstraint(column("threads") > 0, name="threads_positive"),
+        CheckConstraint(func.length(column("name")) > 0, name="name_not_empty"),
+    )
+
+    # Имя сервера = имя агента (WORKER_NAME) после деплоя
+    name: Mapped[str] = mapped_column(String(100), unique=True)
+    host: Mapped[str] = mapped_column(String(255))
+    port: Mapped[int] = mapped_column(Integer, default=22, server_default=text("22"))
+    ssh_user: Mapped[str] = mapped_column(String(64))
+    auth_type: Mapped[ServerAuthType] = mapped_column(
+        status_enum(ServerAuthType, "server_auth_type")
+    )
+    secret_enc: Mapped[str] = mapped_column(Text)
+    host_key: Mapped[str | None] = mapped_column(Text)
+    host_key_fingerprint: Mapped[str | None] = mapped_column(String(100))
+    host_key_confirmed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    pending_host_key: Mapped[str | None] = mapped_column(Text)
+    pending_fingerprint: Mapped[str | None] = mapped_column(String(100))
+    threads: Mapped[int] = mapped_column(Integer, default=16, server_default=text("16"))
+    # Разрешённые переопределения среды агента (TARGET_BASE_URL, DOWNLOAD_MAX_HEIGHT и т. п.)
+    agent_settings: Mapped[dict[str, Any]] = mapped_column(
+        JSONB, default=dict, server_default=text("'{}'::jsonb")
+    )
+    status: Mapped[ServerStatus] = mapped_column(
+        status_enum(ServerStatus, "server_status"),
+        default=ServerStatus.NEW,
+        server_default=ServerStatus.NEW.value,
+    )
+    check_info: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
+    checked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    agent_version: Mapped[str | None] = mapped_column(String(50))
+    deployed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    deploy_log: Mapped[str | None] = mapped_column(Text)
+    last_error: Mapped[str | None] = mapped_column(Text)
+    created_by: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    worker_id: Mapped[int | None] = mapped_column(ForeignKey("workers.id", ondelete="SET NULL"))
