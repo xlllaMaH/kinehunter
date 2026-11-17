@@ -344,22 +344,32 @@ async def complete(session: AsyncSession, *, chunk_id: int, worker_id: int) -> C
 
 
 async def fail(
-    session: AsyncSession, *, chunk_id: int, worker_id: int, max_attempts: int
+    session: AsyncSession,
+    *,
+    chunk_id: int,
+    worker_id: int,
+    max_attempts: int,
+    cancelled: bool = False,
 ) -> Closed:
     """Агент не смог обработать блок. Блок возвращается в очередь или, если попытки кончились,
     помечается failed (иначе блок, на котором падают все агенты, ходил бы по кругу вечно).
 
     При возврате в очередь `next_id` сохраняется: следующий агент продолжит с того же места.
+    `cancelled`: агент бросил блок по команде координатора (задание останавливают). Это не сбой:
+    блок всегда возвращается в очередь, а выданная попытка возвращается, чтобы остановки и
+    возобновления задания не расходовали попытки и блок не становился failed.
     """
     if max_attempts < 1:
         raise ValueError("max_attempts must be at least 1")
     chunk = await _own_chunk(session, chunk_id)
     if chunk is None or chunk.status is not ChunkStatus.LEASED or chunk.leased_by != worker_id:
         return Closed(CloseOutcome.NOT_OWNER, chunk)
-    if chunk.attempt < max_attempts:
+    if cancelled or chunk.attempt < max_attempts:
         chunk.status = ChunkStatus.PENDING
         chunk.leased_by = None
         chunk.lease_expires_at = None
+        if cancelled:
+            chunk.attempt = max(0, chunk.attempt - 1)
         outcome = CloseOutcome.RETRY
     else:
         chunk.status = ChunkStatus.FAILED

@@ -51,8 +51,9 @@ class FakeClient:
             raise answer
         return answer
 
-    async def fail(self, chunk_id: int, reason: str) -> OkResponse:
+    async def fail(self, chunk_id: int, reason: str, *, cancelled: bool = False) -> OkResponse:
         self.failed.append((chunk_id, reason))
+        self.cancelled_flags = [*getattr(self, "cancelled_flags", []), cancelled]
         return OkResponse()
 
 

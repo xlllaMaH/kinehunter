@@ -280,3 +280,12 @@ async def test_errors_and_logs_do_not_contain_secrets(caplog: pytest.LogCaptureF
         await client.complete(1)
     assert TOKEN not in caplog.text and ENROLL not in caplog.text
     assert TOKEN not in str(info.value) and ENROLL not in str(info.value)
+
+
+async def test_fail_carries_the_cancelled_flag_only_when_asked() -> None:
+    client, rec = registered(lambda r: json_response({"ok": True}))
+    await client.fail(9, "boom")
+    await client.fail(9, "stop", cancelled=True)
+    first, second = rec.bodies()
+    assert first["cancelled"] is False
+    assert second["cancelled"] is True

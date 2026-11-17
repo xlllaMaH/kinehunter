@@ -241,15 +241,18 @@ async def fail(
         chunk_id=body.chunk_id,
         worker_id=worker.id,
         max_attempts=settings.chunk_max_attempts,
+        cancelled=body.cancelled,
     )
     if closed.outcome is CloseOutcome.NOT_OWNER or closed.chunk is None:
         raise ApiError(409, "chunk_not_owned", "the chunk is no longer leased to this worker")
     exhausted = closed.outcome is CloseOutcome.FAILED
     await events.record(
         session,
-        operation="chunk.fail",
-        result=OperationResult.FAILURE,
-        level=EventLevel.ERROR if exhausted else EventLevel.WARNING,
+        operation="chunk.cancelled" if body.cancelled else "chunk.fail",
+        result=OperationResult.SUCCESS if body.cancelled else OperationResult.FAILURE,
+        level=EventLevel.INFO
+        if body.cancelled
+        else (EventLevel.ERROR if exhausted else EventLevel.WARNING),
         job_id=closed.chunk.job_id,
         worker_id=worker.id,
         chunk_id=closed.chunk.id,

@@ -258,6 +258,8 @@ class CompleteRequest(AgentRequest):
 class FailRequest(AgentRequest):
     chunk_id: int
     reason: Annotated[CleanText, Field(min_length=1, max_length=1000)]
+    # Блок брошен по команде координатора (задание останавливают), не из-за сбоя: без траты попытки
+    cancelled: bool = False
 
 
 __all__ = [

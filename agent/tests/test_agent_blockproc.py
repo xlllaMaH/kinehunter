@@ -60,8 +60,9 @@ class Coordinator:
         self.completed.append(chunk_id)
         return OkResponse()
 
-    async def fail(self, chunk_id: int, reason: str) -> OkResponse:
+    async def fail(self, chunk_id: int, reason: str, *, cancelled: bool = False) -> OkResponse:
         self.failed.append((chunk_id, reason))
+        self.cancelled_flags = [*getattr(self, "cancelled_flags", []), cancelled]
         return OkResponse()
 
     @property
@@ -528,3 +529,24 @@ async def test_fewer_threads_from_a_heartbeat_take_effect_in_the_running_block()
     await asyncio.sleep(0.15)
     assert h.max_active <= 2
     assert await task is BlockOutcome.COMPLETED
+
+
+async def test_the_cancel_hand_back_says_it_is_a_cancellation_not_a_failure() -> None:
+    h = Harness(all_missing, threads=2)
+
+    def script(external_id: int, kind: str) -> Reply:
+        if external_id == 5:
+            h.state.cancel_requested = True
+        return httpx.Response(404)
+
+    h.script = script
+    await h.run(chunk(0, 99))
+    assert h.coordinator.cancelled_flags == [True]  # type: ignore[attr-defined]
+
+
+async def test_a_stale_cancel_flag_from_the_previous_block_does_not_cancel_the_next_one() -> None:
+    h = Harness(all_missing)
+    h.state.cancel_requested = True  # флаг остался от прошлого блока: heartbeat ещё не сбросил
+    assert await h.run(chunk(0, 19)) is BlockOutcome.COMPLETED
+    assert h.coordinator.failed == []
+    assert h.state.cancel_requested is False

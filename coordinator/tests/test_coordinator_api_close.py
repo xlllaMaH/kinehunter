@@ -261,3 +261,46 @@ async def test_both_routes_need_the_token_of_the_same_agent(api: Api, action: st
     assert (await post(api, worker_id, other_headers, action, **body)).status_code == 403
     assert (await chunk_state(api, chunk_id))[0] == "leased"
     assert other_id != worker_id and headers != other_headers
+
+
+# --- отмена по команде координатора не тратит попытку ---------------------------------------
+
+
+async def test_a_cancelled_block_goes_back_without_spending_an_attempt(api: Api) -> None:
+    worker_id, headers, chunk_id, _ = await leased(api, "cl-cancel")
+    assert (await chunk_state(api, chunk_id))[4] == 1  # выдача заняла одну попытку
+    response = await post(
+        api, worker_id, headers, "fail", chunk_id=chunk_id, reason="stop", cancelled=True
+    )
+    assert response.status_code == 200
+    status, leased_by, expires, _, attempt = await chunk_state(api, chunk_id)
+    assert (status, leased_by, expires, attempt) == ("pending", None, None, 0)
+
+
+async def test_many_cancellations_never_make_the_block_failed(api: Api) -> None:
+    api.app.state.settings = api.app.state.settings.model_copy(update={"chunk_max_attempts": 2})
+    worker_id, headers, chunk_id, _ = await leased(api, "cl-cancel-many")
+    for round_number in range(5):  # больше, чем попыток: обычные сбои давно сделали бы блок failed
+        await post(
+            api, worker_id, headers, "fail", chunk_id=chunk_id, reason="stop", cancelled=True
+        )
+        again = await api.client.post(
+            f"/api/workers/{worker_id}/lease",
+            json={"idempotency_key": f"again-{round_number}"},
+            headers=headers,
+        )
+        assert again.json()["chunk"]["chunk_id"] == chunk_id
+    assert (await chunk_state(api, chunk_id))[0] == "leased"
+
+
+async def test_a_cancellation_is_logged_as_info_and_not_as_a_failure(api: Api) -> None:
+    worker_id, headers, chunk_id, _ = await leased(api, "cl-cancel-log")
+    await post(api, worker_id, headers, "fail", chunk_id=chunk_id, reason="stop", cancelled=True)
+    operation, result, level, *_ = (await events_of(api, chunk_id))[0]
+    assert (operation, result, level) == ("chunk.cancelled", "success", "info")
+
+
+async def test_a_real_failure_still_spends_the_attempt(api: Api) -> None:
+    worker_id, headers, chunk_id, _ = await leased(api, "cl-real-fail")
+    await post(api, worker_id, headers, "fail", chunk_id=chunk_id, reason="boom")
+    assert (await chunk_state(api, chunk_id))[4] == 1  # попытка осталась потраченной

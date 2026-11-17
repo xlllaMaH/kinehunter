@@ -182,6 +182,10 @@ async def _queue_found(
 
 
 async def process_block(ctx: BlockContext, chunk: ChunkLease) -> BlockOutcome:
+    # Команда отмены относилась к прежнему блоку, а флаг остаётся взведённым до следующего
+    # heartbeat: без сброса новый блок сразу отменился бы (после остановки одного задания и запуска
+    # другого). Если отмена касается и этого блока, координатор повторит её в ближайшем heartbeat.
+    ctx.state.cancel_requested = False
     buffer = ResultBuffer(
         ctx.client,
         chunk.chunk_id,
@@ -249,6 +253,6 @@ async def _complete(ctx: BlockContext, chunk: ChunkLease) -> BlockOutcome:
 async def _release(ctx: BlockContext, chunk: ChunkLease) -> None:
     """Блок брошен по команде координатора: возвращаем его, причина попадёт в журнал событий."""
     try:
-        await ctx.client.fail(chunk.chunk_id, "cancelled by the coordinator")
+        await ctx.client.fail(chunk.chunk_id, "cancelled by the coordinator", cancelled=True)
     except (CoordinatorError, TransientError) as exc:
         logger.warning("block %d: could not hand the block back: %s", chunk.chunk_id, exc)
