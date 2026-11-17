@@ -14,6 +14,7 @@ from coordinator.api.schemas import (
     JobCreateRequest,
     JobDetail,
     JobPage,
+    JobPatchRequest,
     JobProgress,
     JobWorkerOut,
 )
@@ -122,4 +123,22 @@ async def get_job(job_id: int, session: SessionDep) -> JobDetail:
     job = await session.get(Job, job_id)
     if job is None:
         raise ApiError(404, "job_not_found", f"job {job_id} not found")
+    return await job_detail(session, job)
+
+
+@router.patch("/{job_id}", response_model=JobDetail)
+async def patch_job(job_id: int, body: JobPatchRequest, session: SessionDep) -> JobDetail:
+    """Меняет лимиты (RPS, потоки, стоп-условия) и название на ходу.
+
+    Агенты получат новые потоки и долю RPS в ответе на ближайший heartbeat.
+    """
+    patch = None if body.limits is None else body.limits.model_dump(exclude_unset=True)
+    try:
+        job = await jobs_service.update_job(session, job_id, name=body.name, limits_patch=patch)
+    except jobs_service.JobNotFoundError as exc:
+        raise ApiError(404, "job_not_found", str(exc)) from exc
+    except JobValidationError as exc:
+        raise ApiError(422, "invalid_job", str(exc)) from exc
+    except jobs_service.JobConflictError as exc:
+        raise ApiError(409, "job_state_conflict", str(exc)) from exc
     return await job_detail(session, job)

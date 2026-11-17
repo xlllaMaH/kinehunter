@@ -37,6 +37,7 @@ from coordinator.db.repo.downloads import ClaimOutcome, DoneOutcome
 from coordinator.domain.enums import EventLevel, OperationResult
 from coordinator.domain.rps import split_rps
 from coordinator.security import issue_token, secrets_match
+from coordinator.services import jobs as jobs_service
 from coordinator.services import live
 
 router = APIRouter(prefix="/api/workers", tags=["workers"])
@@ -123,10 +124,12 @@ async def heartbeat(
     # отключённый оператором (disabled) получает свою долю от того, что осталось бы с ним.
     sharing = await workers.online_threads(session)
     sharing[worker.id] = worker.threads
-    quota = split_rps(settings.total_rps, sharing)[worker.id]
+    threads, job_rps_cap = await jobs_service.worker_settings(session, worker)
+    total_rps = settings.total_rps if job_rps_cap is None else min(settings.total_rps, job_rps_cap)
+    quota = split_rps(total_rps, sharing)[worker.id]
     return HeartbeatResponse(
         rps_quota=clamp_rps(quota),
-        threads=worker.threads,
+        threads=threads,
         commands=commands,
     )
 

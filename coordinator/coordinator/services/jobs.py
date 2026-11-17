@@ -8,13 +8,14 @@
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from typing import Any
 
 from shared.protocol import MAX_THREADS
-from shared.statuses import JobStatus
+from shared.statuses import ChunkStatus, JobStatus
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from coordinator.db.models import Job, JobWorker, Worker
+from coordinator.db.models import Job, JobWorker, RangeChunk, Worker
 from coordinator.db.repo import chunks, events
 from coordinator.domain.chunking import (
     MAX_CHUNKS_AT_ONCE,
@@ -92,6 +93,10 @@ async def transition(
 
 class JobValidationError(ValueError):
     """Параметры задания неверны: сообщение можно показать пользователю."""
+
+
+class JobConflictError(RuntimeError):
+    """Действие не подходит заданию в его нынешнем статусе (409)."""
 
 
 @dataclass(frozen=True)
@@ -181,7 +186,81 @@ async def _check_workers(session: AsyncSession, workers: Sequence[WorkerAssignme
         raise JobValidationError(f"unknown workers: {missing}")
 
 
+# У этих заданий лимиты уже не имеют смысла
+_LOCKED = frozenset({JobStatus.COMPLETED, JobStatus.FAILED})
+
+
+async def update_job(
+    session: AsyncSession,
+    job_id: int,
+    *,
+    name: str | None = None,
+    limits_patch: dict[str, Any] | None = None,
+    user_id: int | None = None,
+) -> Job:
+    """Меняет название и лимиты на ходу. Лимиты сливаются с прежними.
+
+    В `limits_patch` попадают только присланные поля: отсутствующее остаётся как было, `None`
+    снимает ограничение. Итог проверяет `JobLimits`. Агенты узнают новые значения из ответа на
+    ближайший heartbeat. Завершённое и упавшее задание менять нельзя.
+    """
+    job = await get_for_update(session, job_id)
+    if job.status in _LOCKED:
+        raise JobConflictError(f"job is {job.status.value}, its settings cannot be changed")
+    changes: dict[str, Any] = {}
+    if name is not None:
+        name = name.strip()
+        if not name:
+            raise JobValidationError("name must not be empty")
+        changes["name"] = name
+        job.name = name
+    if limits_patch:
+        merged = {**job.limits, **limits_patch}
+        try:
+            limits = JobLimits.model_validate({k: v for k, v in merged.items() if v is not None})
+        except ValueError as exc:
+            raise JobValidationError(str(exc)) from exc
+        job.limits = limits.to_json()
+        changes["limits"] = job.limits
+    if changes:
+        await session.flush()
+        await events.record(
+            session,
+            operation="job.updated",
+            result=OperationResult.SUCCESS,
+            job_id=job.id,
+            details={**changes, "user_id": user_id},
+        )
+    return job
+
+
+async def worker_settings(session: AsyncSession, worker: Worker) -> tuple[int, float | None]:
+    """Потоки агента и потолок общего RPS с учётом задания, которое он сейчас выполняет.
+
+    Потоки: индивидуальные для задания (`job_workers.threads`), затем общие `limits.threads`,
+    затем собственные потоки агента. Потолок RPS это `limits.rps` задания или None.
+    """
+    row = (
+        await session.execute(
+            select(Job.limits, JobWorker.threads)
+            .select_from(RangeChunk)
+            .join(Job, Job.id == RangeChunk.job_id)
+            .outerjoin(JobWorker, (JobWorker.job_id == Job.id) & (JobWorker.worker_id == worker.id))
+            .where(RangeChunk.leased_by == worker.id, RangeChunk.status == ChunkStatus.LEASED)
+            .order_by(Job.id)
+            .limit(1)
+        )
+    ).first()
+    if row is None:
+        return worker.threads, None
+    limits = JobLimits.from_json(row.limits)
+    return row.threads or limits.threads or worker.threads, limits.rps
+
+
 __all__ = [
+    "JobConflictError",
+    "worker_settings",
+    "update_job",
     "InvalidTransitionError",
     "JobNotFoundError",
     "JobValidationError",

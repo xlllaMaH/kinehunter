@@ -70,3 +70,10 @@ class JobPage(ApiModel):
     total: int
     limit: int
     offset: int
+
+
+class JobPatchRequest(ApiModel):
+    """Частичное изменение: присланные поля меняются, `null` в лимите снимает ограничение."""
+
+    name: Annotated[CleanLine, Field(min_length=1, max_length=200)] | None = None
+    limits: JobLimits | None = None
