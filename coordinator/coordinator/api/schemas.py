@@ -5,7 +5,7 @@ from typing import Annotated
 
 from pydantic import BaseModel, ConfigDict, Field
 from shared.protocol import MAX_THREADS, CleanLine
-from shared.statuses import JobStatus
+from shared.statuses import ItemStatus, JobStatus
 
 from coordinator.domain.limits import JobLimits
 
@@ -77,3 +77,26 @@ class JobPatchRequest(ApiModel):
 
     name: Annotated[CleanLine, Field(min_length=1, max_length=200)] | None = None
     limits: JobLimits | None = None
+
+
+class ItemOut(ApiModel):
+    external_id: int
+    status: ItemStatus
+    http_status: int | None
+    attempts: int
+    error: str | None
+    title: str | None
+    page_url: str | None
+    file_url: str | None
+    mime: str | None
+    size: int | None
+    file_path: str | None
+    file_size: int | None
+    sha256: str | None
+
+
+class ItemPage(ApiModel):
+    items: list[ItemOut]
+    total: int
+    limit: int
+    offset: int

@@ -1,16 +1,21 @@
 """API заданий для фронта: создание, карточка и управление (этап 6)."""
 
-from collections.abc import Awaitable, Callable, Sequence
+import csv
+import io
+from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from typing import Annotated
 
-from fastapi import APIRouter, Query, status
-from shared.statuses import JobStatus
+from fastapi import APIRouter, Query, Request, status
+from fastapi.responses import StreamingResponse
+from shared.statuses import ItemStatus, JobStatus
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from coordinator.api.deps import SessionDep
 from coordinator.api.errors import ApiError
 from coordinator.api.schemas import (
+    ItemOut,
+    ItemPage,
     JobCreateRequest,
     JobDetail,
     JobPage,
@@ -183,3 +188,73 @@ async def pause_job(job_id: int, session: SessionDep) -> JobDetail:
 async def stop_job(job_id: int, session: SessionDep) -> JobDetail:
     """Жёсткая остановка: агенты бросают блоки по команде cancel, место сохраняется (next_id)."""
     return await _run_action(session, job_id, jobs_service.stop_job)
+
+
+CSV_PAGE = 1000
+# Таблицы открывают текст, начинающийся с этих знаков, как формулу: защищаемся от CSV-инъекции
+_FORMULA_START = ("=", "+", "-", "@", "\t", "\r")
+
+
+def _csv_cell(value: object) -> object:
+    if isinstance(value, ItemStatus):
+        return value.value
+    if isinstance(value, str) and value.startswith(_FORMULA_START):
+        return "'" + value
+    return "" if value is None else value
+
+
+def _csv_line(values: Sequence[object]) -> str:
+    buffer = io.StringIO()
+    csv.writer(buffer, lineterminator="\r\n").writerow(values)
+    return buffer.getvalue()
+
+
+async def _csv_stream(
+    request: Request, job_id: int, flt: jobs_repo.ItemFilter
+) -> AsyncIterator[str]:
+    # своя сессия: зависимость сессии закрылась бы раньше, чем уйдёт тело потока
+    yield _csv_line(jobs_repo.ITEM_COLUMNS)
+    after: int | None = None
+    while True:
+        async with request.app.state.session_factory() as session:
+            rows = await jobs_repo.items_after(session, job_id, flt, after=after, limit=CSV_PAGE)
+        for row in rows:
+            yield _csv_line([_csv_cell(row[c]) for c in jobs_repo.ITEM_COLUMNS])
+        if len(rows) < CSV_PAGE:
+            return
+        after = int(rows[-1]["external_id"])  # type: ignore[call-overload]
+
+
+@router.get("/{job_id}/items", response_model=ItemPage)
+async def list_items(
+    job_id: int,
+    request: Request,
+    session: SessionDep,
+    statuses: Annotated[list[ItemStatus] | None, Query(alias="status")] = None,
+    id_from: Annotated[int | None, Query(ge=0)] = None,
+    id_to: Annotated[int | None, Query(ge=0)] = None,
+    title: Annotated[str | None, Query(max_length=200)] = None,
+    limit: Annotated[int, Query(ge=1, le=1000)] = 100,
+    offset: Annotated[int, Query(ge=0)] = 0,
+    fmt: Annotated[str, Query(alias="format", pattern="^(json|csv)$")] = "json",
+) -> ItemPage | StreamingResponse:
+    """Результаты по id: фильтры по статусу (можно несколько), диапазону id и названию.
+
+    `format=csv` отдаёт все подходящие строки файлом (постраничный вывод не действует).
+    """
+    if await session.get(Job, job_id) is None:
+        raise ApiError(404, "job_not_found", f"job {job_id} not found")
+    flt = jobs_repo.ItemFilter(tuple(statuses or ()), id_from, id_to, title)
+    if fmt == "csv":
+        return StreamingResponse(
+            _csv_stream(request, job_id, flt),
+            media_type="text/csv; charset=utf-8",
+            headers={"Content-Disposition": f'attachment; filename="job-{job_id}-items.csv"'},
+        )
+    rows = await jobs_repo.list_items(session, job_id, flt, limit=limit, offset=offset)
+    return ItemPage(
+        items=[ItemOut(**r) for r in rows],  # type: ignore[arg-type]
+        total=await jobs_repo.count_items(session, job_id, flt),
+        limit=limit,
+        offset=offset,
+    )
