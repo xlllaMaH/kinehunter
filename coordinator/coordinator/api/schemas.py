@@ -1,12 +1,13 @@
 """Схемы запросов и ответов API для фронта (задания, агенты). Агентские схемы лежат в shared."""
 
 from datetime import datetime
-from typing import Annotated
+from typing import Annotated, Any
 
 from pydantic import BaseModel, ConfigDict, Field
 from shared.protocol import MAX_THREADS, CleanLine
 from shared.statuses import ItemStatus, JobStatus
 
+from coordinator.domain.enums import EventLevel, OperationResult
 from coordinator.domain.limits import JobLimits
 
 
@@ -107,3 +108,25 @@ class RetryOut(ApiModel):
     chunks_created: int
     chunks_reset: int
     skipped: int
+
+
+class EventOut(ApiModel):
+    id: int
+    ts: datetime
+    level: EventLevel
+    result: OperationResult
+    operation: str
+    job_id: int | None
+    worker_id: int | None
+    chunk_id: int | None
+    external_id: int | None
+    error_code: str | None
+    message: str | None
+    details: dict[str, Any] | None
+
+
+class EventPage(ApiModel):
+    items: list[EventOut]
+    total: int
+    limit: int
+    offset: int

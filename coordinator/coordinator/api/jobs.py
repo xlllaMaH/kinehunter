@@ -3,6 +3,7 @@
 import csv
 import io
 from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
+from datetime import datetime
 from typing import Annotated
 
 from fastapi import APIRouter, Query, Request, status
@@ -14,6 +15,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from coordinator.api.deps import SessionDep
 from coordinator.api.errors import ApiError
 from coordinator.api.schemas import (
+    EventOut,
+    EventPage,
     ItemOut,
     ItemPage,
     JobCreateRequest,
@@ -25,7 +28,9 @@ from coordinator.api.schemas import (
     RetryOut,
 )
 from coordinator.db.models import Job, JobWorker
+from coordinator.db.repo import events as events_repo
 from coordinator.db.repo import jobs as jobs_repo
+from coordinator.domain.enums import EventLevel, OperationResult
 from coordinator.domain.limits import JobLimits
 from coordinator.domain.ranges import IdRange, RangeError
 from coordinator.domain.states import InvalidTransitionError
@@ -275,4 +280,42 @@ async def retry_failed_items(job_id: int, session: SessionDep) -> RetryOut:
         chunks_created=result.chunks_created,
         chunks_reset=result.chunks_reset,
         skipped=result.skipped,
+    )
+
+
+@router.get("/{job_id}/events", response_model=EventPage)
+async def list_events(
+    job_id: int,
+    session: SessionDep,
+    levels: Annotated[list[EventLevel] | None, Query(alias="level")] = None,
+    results: Annotated[list[OperationResult] | None, Query(alias="result")] = None,
+    operation: Annotated[str | None, Query(max_length=64)] = None,
+    worker_id: Annotated[int | None, Query(gt=0)] = None,
+    chunk_id: Annotated[int | None, Query(gt=0)] = None,
+    external_id: Annotated[int | None, Query(ge=0)] = None,
+    ts_from: datetime | None = None,
+    ts_to: datetime | None = None,
+    limit: Annotated[int, Query(ge=1, le=500)] = 100,
+    offset: Annotated[int, Query(ge=0)] = 0,
+) -> EventPage:
+    """Журнал задания от новых событий к старым: фильтры по уровню, результату, операции,
+    агенту, блоку, id и времени."""
+    if await session.get(Job, job_id) is None:
+        raise ApiError(404, "job_not_found", f"job {job_id} not found")
+    flt = events_repo.EventFilter(
+        tuple(levels or ()),
+        tuple(results or ()),
+        operation,
+        worker_id,
+        chunk_id,
+        external_id,
+        ts_from,
+        ts_to,
+    )
+    rows, total = await events_repo.list_for_job(session, job_id, flt, limit=limit, offset=offset)
+    return EventPage(
+        items=[EventOut.model_validate(e, from_attributes=True) for e in rows],
+        total=total,
+        limit=limit,
+        offset=offset,
     )
