@@ -19,6 +19,7 @@ import { NAV_ITEMS } from "../nav";
 import { DashboardPage } from "../pages/DashboardPage";
 import { JobDetailPage } from "../pages/JobDetailPage";
 import { JobsPage } from "../pages/JobsPage";
+import { WorkersPage } from "../pages/WorkersPage";
 import { Placeholder } from "../pages/Placeholder";
 import { LiveBadge } from "../stream/LiveBadge";
 
@@ -94,10 +95,11 @@ export function Shell() {
       <AppShell.Main>
         <Routes>
           <Route path="/" element={<DashboardPage />} />
+          <Route path="/workers" element={<WorkersPage />} />
           <Route path="/jobs" element={<JobsPage />} />
           <Route path="/jobs/:id" element={<JobDetailPage />} />
           {items
-            .filter((item) => item.path !== "/" && item.path !== "/jobs")
+            .filter((item) => !["/", "/jobs", "/workers"].includes(item.path))
             .map((item) => (
               <Route key={item.path} path={item.path} element={<Placeholder title={item.label} />} />
             ))}
