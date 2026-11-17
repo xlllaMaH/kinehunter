@@ -46,6 +46,14 @@ _TEXT_PATTERNS = (
     (re.compile(r"\b\d+\.[A-Za-z0-9_-]{32,}\b"), MASK),
     # пароль в адресе подключения: scheme://user:пароль@host
     (re.compile(r"(?i)\b([a-z][a-z0-9+.-]*://[^\s:/@]*):[^\s@/]+@"), r"\1:" + MASK + "@"),
+    # значение в кавычках целиком, даже с пробелами: 'password': 'a b c' и "token": "..."
+    (
+        re.compile(
+            r"(?i)\b([\w-]*(?:password|passwd|secret|token|api[_-]?key|csrf|jwt|credential"
+            r"|enrollment|authorization)[\w-]*['\"]?\s*[:=]\s*)(['\"])(.*?)\2"
+        ),
+        r"\1\2" + MASK + r"\2",
+    ),
     # key=value и "key": "value" с секретным именем
     (
         re.compile(

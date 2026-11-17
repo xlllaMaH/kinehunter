@@ -168,3 +168,18 @@ def test_reconfiguring_does_not_duplicate_lines() -> None:
     handler.setStream(stream)
     logging.getLogger("t").info("once")
     assert len(stream.getvalue().strip().splitlines()) == 1
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "login body {'username': 'bob', 'password': 'correct horse battery'}",
+        '{"password": "correct horse battery"}',
+        "token='two words secret'",
+    ],
+)
+def test_quoted_values_with_spaces_are_masked_whole(text: str) -> None:
+    masked = logs.mask_text(text)
+    for part in ("correct", "horse", "battery", "two words", "secret'"):
+        assert part not in masked.replace("password", "").replace("token", ""), masked
+    assert logs.MASK in masked
