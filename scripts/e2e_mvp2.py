@@ -98,7 +98,11 @@ class Stand:
         """Чистое начало сценария: прежние задания остановлены, мок спокоен, все агенты живы."""
         await self.execute("UPDATE jobs SET status = 'stopped' WHERE status = 'running'")
         await self.compose("up", "-d", "--wait", "coordinator", "toxiproxy", *WORKERS)
-        await self.exec_in("worker-03", "rm -f /data/fill")
+        # хранилище worker-03 это tmpfs на 500 МБ: видео прежних сценариев копились бы в нём и
+        # занимали место следующим. Чистим только если это действительно tmpfs.
+        await self.exec_in(
+            "worker-03", "grep -q ' /data tmpfs ' /proc/mounts && rm -rf /data/* /data/.[!.]*; true"
+        )
         (await self.mock.post("/_admin/reset")).raise_for_status()
         await self.scenario("normal")
         await self.wait_workers_online()
@@ -276,6 +280,14 @@ async def kill_agent(stand: Stand) -> list[str]:
         problems.append(
             f"{len(before)} ids before the saved boundary were not checked exactly once"
         )
+        for i in before[:5]:
+            by_worker = {
+                name: sum(part["ids"].get(str(i), {}).get("manifest", {}).values())
+                for name, part in stats["workers"].items()
+            }
+            logger.info(
+                "  id %d (boundary %d): %s %s", i, boundary, by_worker, stats["ids"][str(i)]
+            )
     too_many = [i for i in plain if manifest_requests(stats, i) > 2]
     if too_many:
         problems.append(f"{len(too_many)} ids were requested more than twice")
