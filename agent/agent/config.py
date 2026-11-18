@@ -42,6 +42,15 @@ class AgentSettings(BaseSettings):
     download_max_height: int = Field(default=1080, ge=144, le=4320)
     # Порт метрик Prometheus (8.02) внутри сети compose; 0 выключает сервер метрик
     metrics_port: int = Field(default=9101, ge=0, le=65535)
+    # Хранилище видео S3 (этап 11). Без S3_ENDPOINT и ключа заливка выключена: видео остаются на
+    # томе агента. S3_SIGN_HOST нужен, когда агент идёт через nginx (`https://хост/s3`):
+    # подписывается Host хранилища (`garage:3900`), а не адрес прокси.
+    s3_endpoint: str = ""
+    s3_bucket: str = "videos"
+    s3_region: str = "garage"
+    s3_access_key_id: str = ""
+    s3_secret: SecretStr | None = None
+    s3_sign_host: str = ""
     log_level: str = "INFO"
 
     @field_validator("worker_name")
@@ -59,6 +68,15 @@ class AgentSettings(BaseSettings):
         if parts.scheme not in {"http", "https"} or not parts.hostname:
             raise ValueError("must be an http(s) URL with a host")
         return value.rstrip("/")
+
+    @field_validator("s3_secret", mode="before")
+    @classmethod
+    def _empty_secret_is_unset(cls, value: object) -> object:
+        return None if isinstance(value, str) and not value.strip() else value
+
+    @property
+    def s3_enabled(self) -> bool:
+        return bool(self.s3_endpoint and self.s3_access_key_id and self.s3_secret)
 
     @field_validator("log_level")
     @classmethod
