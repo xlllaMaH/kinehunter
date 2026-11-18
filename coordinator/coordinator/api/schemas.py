@@ -103,6 +103,35 @@ class ItemPage(ApiModel):
     offset: int
 
 
+class MediaOut(ApiModel):
+    """Скачанное видео для страницы «Загрузки»."""
+
+    external_id: int
+    title: str | None
+    size: int
+    sha256: str
+    # Доступно: залито в хранилище, можно смотреть. Иначе файл лежит только на томе агента
+    available: bool
+    worker: str | None  # на каком агенте скачано
+    downloaded_at: datetime
+    uploaded_at: datetime | None
+
+
+class MediaPage(ApiModel):
+    items: list[MediaOut]
+    total: int
+    limit: int
+    offset: int
+
+
+class MediaPlayOut(ApiModel):
+    """Ссылка на просмотр: относительная (`/s3/...`), браузер берёт её от адреса страницы."""
+
+    url: str
+    mime: str
+    expires_in: int
+
+
 class RetryOut(ApiModel):
     items_reset: int
     chunks_created: int

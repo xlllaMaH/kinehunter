@@ -705,8 +705,8 @@ SIGTERM: перестать брать новое, отправить после
 
 - [x] **11.06** Миграция: `files.s3_key`, `files.uploaded_at`
 - [x] **11.07** `POST /api/workers/{id}/uploads/done` (идемпотентно)
-- [ ] **11.08** `GET /api/media?q=…&available=…`: ILIKE по названию и id, пагинация, любая роль
-- [ ] **11.09** `GET /api/media/{id}` и `/play`: presigned URL на 1 ч, запись в аудит
+- [x] **11.08** `GET /api/media?q=…&available=…`: ILIKE по названию и id, пагинация, любая роль
+- [x] **11.09** `GET /api/media/{id}` и `/play`: presigned URL на 1 ч, запись в аудит
 
 **Фронт**
 

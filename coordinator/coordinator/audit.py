@@ -42,7 +42,12 @@ ACTIONS: dict[tuple[str, str], str] = {
     ("POST", "/api/servers/{server_id}/check"): "server.check",
     ("POST", "/api/servers/{server_id}/trust-host-key"): "server.trust_host_key",
     ("POST", "/api/servers/{server_id}/deploy"): "server.deploy",
+    # просмотр видео (11.09): чтение, но с выдачей ссылки на файл, поэтому в аудите
+    ("GET", "/api/media/{external_id}/play"): "media.play",
 }
+
+# Чтение, которое всё равно пишется в аудит (выдача файла или ссылки на него)
+_AUDITED_READS = frozenset({("GET", "/api/media/{external_id}/play")})
 
 # Маршруты агентов в аудит пользователей не входят
 _AGENT_SUFFIXES = (
@@ -55,6 +60,7 @@ _AGENT_SUFFIXES = (
     "/downloads/queued",
     "/downloads/claim",
     "/downloads/done",
+    "/uploads/done",
 )
 _CHANGING = frozenset({"POST", "PUT", "PATCH", "DELETE"})
 # Продление сессии идёт каждые несколько минут, пока человек работает: в аудите это был бы шум
@@ -86,7 +92,9 @@ def should_audit(request: Request, template: str) -> bool:
         return False
     if request.method in _CHANGING:
         return True
-    # чтение не пишем, кроме выгрузки файла с результатами
+    # чтение не пишем, кроме выгрузки файла с результатами и выдачи ссылки на видео
+    if (request.method, template) in _AUDITED_READS:
+        return True
     return (request.method, template) in ACTIONS and request.query_params.get("format") == "csv"
 
 
@@ -103,7 +111,12 @@ def build_entry(request: Request, template: str, status_code: int) -> AuditLog:
     action = ACTIONS.get((request.method, template), f"{request.method.lower()} {template}")
     params = request.path_params
     target_type = target_id = None
-    for key, kind in (("job_id", "job"), ("worker_id", "worker"), ("server_id", "server")):
+    for key, kind in (
+        ("job_id", "job"),
+        ("worker_id", "worker"),
+        ("server_id", "server"),
+        ("external_id", "video"),
+    ):
         if key in params:
             target_type, target_id = kind, str(params[key])
             break
