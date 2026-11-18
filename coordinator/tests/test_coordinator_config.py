@@ -190,3 +190,9 @@ def test_agent_s3_goes_through_the_proxy_and_signs_the_storage_host() -> None:
         "GKagent0123456789",
     )
     assert "agent-secret" not in repr(cfg)
+
+
+def test_an_empty_uploads_flag_from_compose_means_off_and_does_not_break_startup() -> None:
+    # `make up` без хранилища: compose передаёт S3_AGENT_UPLOADS="" (${AGENT_S3_ENDPOINT:+true})
+    assert make(DATABASE_URL=DB_URL, S3_AGENT_UPLOADS="").s3_agent_uploads is False
+    assert make(DATABASE_URL=DB_URL, S3_AGENT_UPLOADS="true").s3_agent_uploads is True

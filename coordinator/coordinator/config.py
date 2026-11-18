@@ -119,6 +119,12 @@ class Settings(BaseSettings):
     metrics_interval_s: float = Field(default=30.0, gt=0)
     metrics_retention_days: int = Field(default=7, ge=1)
 
+    @field_validator("s3_agent_uploads", mode="before")
+    @classmethod
+    def _empty_flag_is_off(cls, value: object) -> object:
+        # compose подставляет пустую строку, когда AGENT_S3_ENDPOINT не задан (стенд без хранилища)
+        return False if isinstance(value, str) and not value.strip() else value
+
     @field_validator("credentials_key", "s3_read_secret", "s3_agent_secret", mode="before")
     @classmethod
     def _empty_key_is_unset(cls, value: object) -> object:
