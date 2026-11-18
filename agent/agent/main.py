@@ -28,6 +28,8 @@ from agent.resources import DiskGuard, ResourceCollector
 from agent.runtime import until_stopped
 from agent.storage import cleanup_partials
 from agent.target import TargetClient, make_http_client
+from agent.uploader import build_s3_client
+from agent.uploadloop import UploadContext, UploadQueue, rescan_loop, upload_loop
 from agent.worker import work_loop
 from shared import logs
 
@@ -152,6 +154,23 @@ async def serve(
             max_height=settings.download_max_height,
         )
         metrics.set_active_downloads_source(lambda: len(download_ctx.progress))
+        s3_http = None
+        upload_queue = UploadQueue()
+        upload_ctx: UploadContext | None = None
+        if settings.s3_enabled:
+            s3_http = httpx.AsyncClient(verify=coordinator_tls(settings))
+            s3_client = build_s3_client(settings, s3_http)
+            if s3_client is not None:
+                upload_ctx = UploadContext(
+                    client=client,
+                    s3=s3_client,
+                    storage=settings.storage_path,
+                    stop=stop,
+                    delete_local=settings.delete_local_after_upload,
+                    thumbnails=settings.upload_thumbnails,
+                )
+                metrics.set_upload_queue_source(lambda: len(upload_queue))
+                logger.info("uploads to S3 are on (bucket %s)", settings.s3_bucket)
 
         async def recorded_resources() -> ResourceSnapshot:
             snapshot = await collector.snapshot_async()
@@ -175,7 +194,25 @@ async def serve(
                     work_loop(client, ctx, state, stop, disk_is_low=disk_guard.is_low_async)
                 )
                 for _ in range(settings.download_workers):
-                    group.create_task(download_loop(download_ctx, queue))
+                    group.create_task(
+                        download_loop(
+                            download_ctx,
+                            queue,
+                            on_completed=upload_queue.add if upload_ctx else None,
+                        )
+                    )
+                if upload_ctx is not None:
+                    for _ in range(settings.upload_workers):
+                        group.create_task(upload_loop(upload_ctx, upload_queue))
+                    group.create_task(
+                        rescan_loop(
+                            settings.storage_path,
+                            upload_queue,
+                            stop,
+                            interval_s=settings.upload_rescan_s,
+                            leftovers=settings.delete_local_after_upload,
+                        )
+                    )
                 group.create_task(
                     pickup_loop(
                         client,
@@ -191,6 +228,8 @@ async def serve(
         finally:
             if target_http is None:
                 await target.aclose()
+            if s3_http is not None:
+                await s3_http.aclose()
         if refused is not None:
             raise refused
     finally:
@@ -216,6 +255,8 @@ def main() -> int:
         return 2
     configure_logging(settings.log_level, service=f"agent:{settings.worker_name}")
     logs.register_secret(settings.enrollment_key.get_secret_value())
+    if settings.s3_secret is not None:
+        logs.register_secret(settings.s3_secret.get_secret_value())
     metrics.serve_metrics(
         settings.metrics_port, worker=settings.worker_name, version=agent_version()
     )

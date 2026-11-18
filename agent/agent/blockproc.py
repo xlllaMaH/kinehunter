@@ -113,11 +113,13 @@ async def check_id(ctx: BlockContext, external_id: int) -> ItemResult:
     page_url = f"{ctx.base_url}/{external_id}"
     title: str | None = None
     file_url = manifest_url
+    poster_url: str | None = None
     page, page_verdict = await _fetch_page(ctx, page_url)
     if page is not None and page_verdict is not None and page.status == 200:
         info = extract_page(page.text, page.url)
         title = info.title
         file_url = info.manifest_url or manifest_url
+        poster_url = info.poster_url
         page_url = page.url
     return ItemResult(
         external_id=external_id,
@@ -126,6 +128,7 @@ async def check_id(ctx: BlockContext, external_id: int) -> ItemResult:
         title=title,
         page_url=page_url[:2048],
         file_url=file_url[:2048],
+        poster_url=poster_url,
     )
 
 
@@ -181,7 +184,9 @@ async def _queue_found(
         item_id = item_ids.get(result.external_id)
         if result.status is ItemStatus.FOUND and item_id is not None and result.file_url:
             await ctx.downloads.put(
-                DownloadJob(item_id, result.external_id, result.file_url, result.title)
+                DownloadJob(
+                    item_id, result.external_id, result.file_url, result.title, result.poster_url
+                )
             )
 
 

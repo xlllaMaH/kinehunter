@@ -19,7 +19,7 @@ function Icon({ children, size = 20 }: { children: ReactNode; size?: number }) {
   );
 }
 
-export type IconName = "dashboard" | "jobs" | "agents" | "servers" | "terminal" | "results" | "events" | "audit";
+export type IconName = "dashboard" | "jobs" | "agents" | "downloads" | "servers" | "terminal" | "results" | "events" | "audit";
 
 const ICONS: Record<IconName, ReactNode> = {
   dashboard: (
@@ -36,6 +36,13 @@ const ICONS: Record<IconName, ReactNode> = {
       <rect x="3" y="4" width="18" height="7" rx="2" />
       <rect x="3" y="13" width="18" height="7" rx="2" />
       <path d="M7 7.5h.01M7 16.5h.01" />
+    </>
+  ),
+  downloads: (
+    <>
+      <rect x="3" y="4" width="18" height="14" rx="2" />
+      <path d="M10 8.5v5l4-2.5-4-2.5z" />
+      <path d="M8 21h8" />
     </>
   ),
   servers: (

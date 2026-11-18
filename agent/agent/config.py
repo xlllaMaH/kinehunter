@@ -27,6 +27,16 @@ class AgentSettings(BaseSettings):
     pickup_interval_s: float = Field(default=15.0, gt=0)
     download_max_height: int = Field(default=1080, ge=144, le=4320)
     metrics_port: int = Field(default=9101, ge=0, le=65535)
+    s3_endpoint: str = ""
+    s3_bucket: str = "videos"
+    s3_region: str = "garage"
+    s3_access_key_id: str = ""
+    s3_secret: SecretStr | None = None
+    s3_sign_host: str = ""
+    delete_local_after_upload: bool = True
+    upload_thumbnails: bool = True
+    upload_workers: int = Field(default=2, ge=1, le=16)
+    upload_rescan_s: float = Field(default=300.0, gt=0)
     log_level: str = "INFO"
 
     @field_validator("worker_name")
@@ -44,6 +54,15 @@ class AgentSettings(BaseSettings):
         if parts.scheme not in {"http", "https"} or not parts.hostname:
             raise ValueError("must be an http(s) URL with a host")
         return value.rstrip("/")
+
+    @field_validator("s3_secret", mode="before")
+    @classmethod
+    def _empty_secret_is_unset(cls, value: object) -> object:
+        return None if isinstance(value, str) and not value.strip() else value
+
+    @property
+    def s3_enabled(self) -> bool:
+        return bool(self.s3_endpoint and self.s3_access_key_id and self.s3_secret)
 
     @field_validator("log_level")
     @classmethod

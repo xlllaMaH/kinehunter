@@ -14,6 +14,7 @@ class Settings(BaseSettings):
     found_ratio: float = Field(default=0.05, ge=0, le=1)
     min_size: int = Field(default=64 * 1024, gt=0)
     max_size: int = Field(default=2 * 1024 * 1024, gt=0)
+    real_clip_ratio: float = Field(default=0.0, ge=0, le=1)
     segment_bytes: int = Field(default=256 * 1024, gt=0)
     segment_seconds: float = Field(default=4.0, gt=0)
 

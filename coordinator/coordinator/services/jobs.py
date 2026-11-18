@@ -104,6 +104,13 @@ _DELETABLE = frozenset(
 )
 
 
+async def ensure_deletable(session: AsyncSession, job_id: int) -> None:
+    """Проверяет, что задание есть и неактивно (блокирует его строку до конца транзакции)."""
+    job = await get_for_update(session, job_id)
+    if job.status not in _DELETABLE:
+        raise JobConflictError(f"job {job_id} is {job.status.value}: stop it before deleting")
+
+
 async def delete_job(session: AsyncSession, job_id: int) -> None:
     """Удаляет неактивное задание вместе с блоками, результатами, загрузками и событиями.
 
@@ -111,9 +118,7 @@ async def delete_job(session: AsyncSession, job_id: int) -> None:
     сначала его нужно остановить. Файлы на томах агентов не трогаются, координатор до них не
     достаёт. Запись о самом удалении остаётся в журнале аудита (его пишет middleware).
     """
-    job = await get_for_update(session, job_id)
-    if job.status not in _DELETABLE:
-        raise JobConflictError(f"job {job_id} is {job.status.value}: stop it before deleting")
+    await ensure_deletable(session, job_id)
     await session.execute(delete(Event).where(Event.job_id == job_id))
     await session.execute(delete(Job).where(Job.id == job_id))
     await session.flush()

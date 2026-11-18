@@ -51,6 +51,15 @@ def test_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
     assert settings.log_level == "INFO"
 
 
+def test_the_local_copy_is_deleted_after_upload_by_default_and_can_be_kept(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("DELETE_LOCAL_AFTER_UPLOAD", raising=False)
+    assert make(monkeypatch).delete_local_after_upload is True
+    assert make(monkeypatch, DELETE_LOCAL_AFTER_UPLOAD="false").delete_local_after_upload is False
+    assert make(monkeypatch).s3_enabled is False
+
+
 def test_the_enrollment_key_never_appears_in_repr_or_str(monkeypatch: pytest.MonkeyPatch) -> None:
     settings = make(monkeypatch)
     assert "very-secret-key" not in repr(settings)

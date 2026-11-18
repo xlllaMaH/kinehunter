@@ -18,6 +18,7 @@ class DownloadJob:
     external_id: int
     manifest_url: str
     title: str | None = None
+    poster_url: str | None = None
 
 
 class DownloadQueue:

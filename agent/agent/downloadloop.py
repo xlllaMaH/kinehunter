@@ -7,6 +7,7 @@
 
 import asyncio
 import logging
+from collections.abc import Callable
 
 from shared.protocol import ActiveDownload
 
@@ -17,7 +18,11 @@ from agent.downloadq import DownloadQueue
 logger = logging.getLogger("agent.download")
 
 
-async def download_loop(ctx: DownloadContext, queue: DownloadQueue) -> None:
+async def download_loop(
+    ctx: DownloadContext,
+    queue: DownloadQueue,
+    on_completed: Callable[[int], object] | None = None,
+) -> None:
     while not ctx.stop.is_set():
         getter = asyncio.ensure_future(queue.get())
         stopper = asyncio.ensure_future(ctx.stop.wait())
@@ -39,6 +44,8 @@ async def download_loop(ctx: DownloadContext, queue: DownloadQueue) -> None:
             queue.task_done()
         metrics.DOWNLOADS.labels(outcome.value).inc()
         logger.info("download %d: %s", job.external_id, outcome.value)
+        if outcome is DownloadOutcome.COMPLETED and on_completed is not None:
+            on_completed(job.external_id)
         if outcome in (DownloadOutcome.FAILED, DownloadOutcome.ABORTED, DownloadOutcome.STOPPED):
             queue.forget(job.item_id)
 

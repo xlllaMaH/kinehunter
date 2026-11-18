@@ -250,6 +250,21 @@ class Acceptance:
         )
         self.expect(processed == ID_RANGE[1] - ID_RANGE[0] + 1, f"обработано {processed} id")
         logger.info("   скачано файлов к этому моменту: %s", found)
+        if self.settings.agent_s3 is not None:
+
+            async def an_upload_arrived() -> bool:
+                uploaded = await self.scalar(
+                    "SELECT count(f.uploaded_at) FROM files f "
+                    "JOIN downloads d ON d.id = f.download_id "
+                    "JOIN items i ON i.id = d.item_id WHERE i.job_id = :j",
+                    j=job_id,
+                )
+                return bool(uploaded)
+
+            self.expect(
+                await poll(an_upload_arrived, 120),
+                "скачанное агентом на сервере видео залито в хранилище (S3)",
+            )
         by_worker = await self.scalar(
             "SELECT count(DISTINCT w.name) FROM range_chunks c "
             "JOIN workers w ON w.id = c.leased_by "

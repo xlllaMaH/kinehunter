@@ -102,6 +102,35 @@ class ItemPage(ApiModel):
     offset: int
 
 
+class MediaOut(ApiModel):
+    """Скачанное видео для страницы «Загрузки»."""
+
+    external_id: int
+    title: str | None
+    size: int
+    sha256: str
+    available: bool
+    worker: str | None
+    thumbnail_url: str | None
+    downloaded_at: datetime
+    uploaded_at: datetime | None
+
+
+class MediaPage(ApiModel):
+    items: list[MediaOut]
+    total: int
+    limit: int
+    offset: int
+
+
+class MediaPlayOut(ApiModel):
+    """Ссылка на просмотр: относительная (`/s3/...`), браузер берёт её от адреса страницы."""
+
+    url: str
+    mime: str
+    expires_in: int
+
+
 class RetryOut(ApiModel):
     items_reset: int
     chunks_created: int

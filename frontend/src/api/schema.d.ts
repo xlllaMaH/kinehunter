@@ -163,7 +163,12 @@ export interface paths {
         /**
          * Delete Job
          * @description Удаляет неактивное задание со всеми его записями (только admin). Идущее, на паузе и
-         *     останавливающееся нельзя: сначала остановите. Файлы на томах агентов остаются.
+         *     останавливающееся нельзя: сначала остановите.
+         *
+         *     Без `purge_videos` скачанные видео остаются в «Загрузках» (каталог от заданий не зависит).
+         *     С `purge_videos=true` сначала удаляются видео задания из хранилища (число в заголовке
+         *     `X-Videos-Deleted`), и только потом само задание: если хранилище не ответило, не удаляется
+         *     ничего. Копии на агентах стираются самими агентами после заливки (`DELETE_LOCAL_AFTER_UPLOAD`).
          */
         delete: operations["delete_job_api_jobs__job_id__delete"];
         options?: never;
@@ -342,6 +347,69 @@ export interface paths {
          * @description Снимает агента с задания на ходу: его блок этого задания он бросит по команде cancel.
          */
         delete: operations["unassign_worker_api_jobs__job_id__workers__worker_id__delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/media": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Media
+         * @description Скачанные видео: поиск по части названия (без учёта регистра) или по точному id.
+         */
+        get: operations["list_media_api_media_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/media/{external_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Media */
+        get: operations["get_media_api_media__external_id__get"];
+        put?: never;
+        post?: never;
+        /**
+         * Delete Media
+         * @description Удаляет видео насовсем: объекты в хранилище (видео, метаданные, превью), запись каталога и
+         *     записи файлов. Необратимо. Если хранилище не отвечает, ничего не удаляется (502), повторить
+         *     можно позже. Видео, лежащее только на агенте, удалять нечего (404): оно не в каталоге.
+         */
+        delete: operations["delete_media_api_media__external_id__delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/media/{external_id}/play": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Play Media
+         * @description Временная ссылка на видео (час по умолчанию). Запрос пишется в аудит (`media.play`).
+         */
+        get: operations["play_media_api_media__external_id__play_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
         options?: never;
         head?: never;
         patch?: never;
@@ -727,6 +795,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/workers/{worker_id}/uploads/done": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Finish Upload
+         * @description Агент залил видео в S3: файлы с этим id и sha256 становятся доступны для просмотра.
+         */
+        post: operations["finish_upload_api_workers__worker_id__uploads_done_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/workers/{worker_id}/downloads/done": {
         parameters: {
             query?: never;
@@ -1012,6 +1100,8 @@ export interface components {
             page_url?: string | null;
             /** File Url */
             file_url?: string | null;
+            /** Poster Url */
+            poster_url?: string | null;
             /** Mime */
             mime?: string | null;
             /** Size */
@@ -1181,6 +1271,56 @@ export interface components {
             /** Password */
             password: string;
         };
+        /**
+         * MediaOut
+         * @description Скачанное видео для страницы «Загрузки».
+         */
+        MediaOut: {
+            /** External Id */
+            external_id: number;
+            /** Title */
+            title: string | null;
+            /** Size */
+            size: number;
+            /** Sha256 */
+            sha256: string;
+            /** Available */
+            available: boolean;
+            /** Worker */
+            worker: string | null;
+            /** Thumbnail Url */
+            thumbnail_url: string | null;
+            /**
+             * Downloaded At
+             * Format: date-time
+             */
+            downloaded_at: string;
+            /** Uploaded At */
+            uploaded_at: string | null;
+        };
+        /** MediaPage */
+        MediaPage: {
+            /** Items */
+            items: components["schemas"]["MediaOut"][];
+            /** Total */
+            total: number;
+            /** Limit */
+            limit: number;
+            /** Offset */
+            offset: number;
+        };
+        /**
+         * MediaPlayOut
+         * @description Ссылка на просмотр: относительная (`/s3/...`), браузер берёт её от адреса страницы.
+         */
+        MediaPlayOut: {
+            /** Url */
+            url: string;
+            /** Mime */
+            mime: string;
+            /** Expires In */
+            expires_in: number;
+        };
         /** OkResponse */
         OkResponse: {
             /**
@@ -1229,6 +1369,8 @@ export interface components {
             manifest_url: string;
             /** Title */
             title?: string | null;
+            /** Poster Url */
+            poster_url?: string | null;
         };
         /**
          * QueuedDownloadsRequest
@@ -1461,6 +1603,24 @@ export interface components {
         TrustHostKeyRequest: {
             /** Fingerprint */
             fingerprint: string;
+        };
+        /**
+         * UploadDoneRequest
+         * @description Агент залил видео в S3. Файл определяется id видео и sha256, как лежит на томе.
+         */
+        UploadDoneRequest: {
+            /** Idempotency Key */
+            idempotency_key: string;
+            /** External Id */
+            external_id: number;
+            /** Size */
+            size: number;
+            /** Sha256 */
+            sha256: string;
+            /** Key */
+            key: string;
+            /** Thumb Key */
+            thumb_key?: string | null;
         };
         /** UserOut */
         UserOut: {
@@ -1824,7 +1984,10 @@ export interface operations {
     };
     delete_job_api_jobs__job_id__delete: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description удалить и видео задания из хранилища и каталога */
+                purge_videos?: boolean;
+            };
             header?: never;
             path: {
                 job_id: number;
@@ -2199,6 +2362,141 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["JobDetail"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_media_api_media_get: {
+        parameters: {
+            query?: {
+                /** @description название или id */
+                q?: string | null;
+                /** @description только доступные для просмотра */
+                available?: boolean;
+                limit?: number;
+                offset?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: {
+                access_token?: string | null;
+            };
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MediaPage"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_media_api_media__external_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                external_id: number;
+            };
+            cookie?: {
+                access_token?: string | null;
+            };
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MediaOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    delete_media_api_media__external_id__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                external_id: number;
+            };
+            cookie?: {
+                access_token?: string | null;
+            };
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    play_media_api_media__external_id__play_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                external_id: number;
+            };
+            cookie?: {
+                access_token?: string | null;
+            };
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MediaPlayOut"];
                 };
             };
             /** @description Validation Error */
@@ -2895,6 +3193,43 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["DownloadClaimResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    finish_upload_api_workers__worker_id__uploads_done_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path: {
+                worker_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UploadDoneRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OkResponse"];
                 };
             };
             /** @description Validation Error */

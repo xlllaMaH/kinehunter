@@ -40,7 +40,11 @@ ACTIONS: dict[tuple[str, str], str] = {
     ("POST", "/api/servers/{server_id}/check"): "server.check",
     ("POST", "/api/servers/{server_id}/trust-host-key"): "server.trust_host_key",
     ("POST", "/api/servers/{server_id}/deploy"): "server.deploy",
+    ("GET", "/api/media/{external_id}/play"): "media.play",
+    ("DELETE", "/api/media/{external_id}"): "media.delete",
 }
+
+_AUDITED_READS = frozenset({("GET", "/api/media/{external_id}/play")})
 
 _AGENT_SUFFIXES = (
     "/register",
@@ -52,6 +56,7 @@ _AGENT_SUFFIXES = (
     "/downloads/queued",
     "/downloads/claim",
     "/downloads/done",
+    "/uploads/done",
 )
 _CHANGING = frozenset({"POST", "PUT", "PATCH", "DELETE"})
 _NOT_AUDITED = frozenset({("POST", "/api/auth/refresh")})
@@ -82,6 +87,8 @@ def should_audit(request: Request, template: str) -> bool:
         return False
     if request.method in _CHANGING:
         return True
+    if (request.method, template) in _AUDITED_READS:
+        return True
     return (request.method, template) in ACTIONS and request.query_params.get("format") == "csv"
 
 
@@ -98,7 +105,12 @@ def build_entry(request: Request, template: str, status_code: int) -> AuditLog:
     action = ACTIONS.get((request.method, template), f"{request.method.lower()} {template}")
     params = request.path_params
     target_type = target_id = None
-    for key, kind in (("job_id", "job"), ("worker_id", "worker"), ("server_id", "server")):
+    for key, kind in (
+        ("job_id", "job"),
+        ("worker_id", "worker"),
+        ("server_id", "server"),
+        ("external_id", "video"),
+    ):
         if key in params:
             target_type, target_id = kind, str(params[key])
             break

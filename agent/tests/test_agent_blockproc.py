@@ -19,7 +19,8 @@ UUID = "50f6f033-8fc8-abd6-0000-000000000010"
 PLAYLIST = "#EXTM3U\n#EXT-X-VERSION:6\n"
 PAGE = (
     "<html><head><title>Урок &amp; тест</title>"
-    f'<link rel="alternate" href="{BASE}/{UUID}/master.m3u8"></head></html>'
+    f'<link rel="alternate" href="{BASE}/{UUID}/master.m3u8">'
+    f'<meta name="twitter:image" content="{BASE}/posters/{UUID}/poster.jpg"></head></html>'
 )
 
 Reply = httpx.Response | Exception
@@ -167,6 +168,7 @@ async def test_a_found_video_is_enriched_from_its_page() -> None:
     assert found.title == "Урок & тест"
     assert found.page_url == f"{BASE}/7"
     assert found.file_url == f"{BASE}/{UUID}/master.m3u8"
+    assert found.poster_url == f"{BASE}/posters/{UUID}/poster.jpg"
 
 
 async def test_found_videos_are_queued_for_download_after_their_batch_is_delivered() -> None:

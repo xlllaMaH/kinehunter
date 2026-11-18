@@ -45,7 +45,7 @@ describe("боковая панель", () => {
     const nav = await openApp(["operator"]);
     expect(nav.getByText("Управление")).toBeInTheDocument();
     expect(nav.getByText("Журналы")).toBeInTheDocument();
-    for (const name of ["Дашборд", "Задания", "Агенты", "Результаты", "События"]) {
+    for (const name of ["Дашборд", "Задания", "Агенты", "Загрузки", "Результаты", "События"]) {
       expect(nav.getByRole("link", { name })).toBeInTheDocument();
     }
     expect(nav.queryByRole("link", { name: "Аудит" })).not.toBeInTheDocument();

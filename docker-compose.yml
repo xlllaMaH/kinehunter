@@ -20,6 +20,11 @@ x-agent-env: &agent-env
   DOWNLOAD_MAX_HEIGHT: ${DOWNLOAD_MAX_HEIGHT:-1080}
   MIN_FREE_SPACE_MB: ${MIN_FREE_SPACE_MB:-100}
   STORAGE_LIMIT_MB: ${STORAGE_LIMIT_MB:-0}
+  S3_ENDPOINT: ${AGENT_S3_ENDPOINT:-}
+  S3_BUCKET: ${S3_BUCKET:-videos}
+  S3_ACCESS_KEY_ID: ${S3_AGENT_KEY_ID:-}
+  S3_SECRET: ${S3_AGENT_SECRET:-}
+  DELETE_LOCAL_AFTER_UPLOAD: ${DELETE_LOCAL_AFTER_UPLOAD:-true}
 
 services:
   postgres:
@@ -78,6 +83,13 @@ services:
       CREDENTIALS_KEY: ${CREDENTIALS_KEY:-}
       AGENT_COORDINATOR_URL: ${AGENT_COORDINATOR_URL:-https://proxy:8443}
       COOKIE_SECURE: ${COOKIE_SECURE:-true}
+      S3_ENDPOINT: ${S3_ENDPOINT:-http://garage:3900}
+      S3_BUCKET: ${S3_BUCKET:-videos}
+      S3_READ_KEY_ID: ${S3_READ_KEY_ID:-}
+      S3_READ_SECRET: ${S3_READ_SECRET:-}
+      S3_AGENT_UPLOADS: ${AGENT_S3_ENDPOINT:+true}
+      S3_AGENT_KEY_ID: ${S3_AGENT_KEY_ID:-}
+      S3_AGENT_SECRET: ${S3_AGENT_SECRET:-}
       MIN_FREE_SPACE_MB: ${MIN_FREE_SPACE_MB:-100}
     depends_on:
       postgres:
@@ -135,6 +147,7 @@ services:
       MOCK_FOUND_RATIO: ${MOCK_FOUND_RATIO:-0.05}
       MOCK_MIN_SIZE: ${MOCK_MIN_SIZE:-65536}
       MOCK_MAX_SIZE: ${MOCK_MAX_SIZE:-2097152}
+      MOCK_REAL_CLIP_RATIO: ${MOCK_REAL_CLIP_RATIO:-0}
     ports:
       - "${MOCK_PORT:-8001}:8001"
     healthcheck:
@@ -366,6 +379,47 @@ services:
       - /sys/fs/cgroup:/sys/fs/cgroup:rw
       - host-03-agent:/var/lib/vd-agent
 
+  garage:
+    image: dxflrs/garage:v2.5.0@sha256:677e5b758e4425a325b811c425c026bf35a4bf42f7ddbaa773de3f4fd779a5a5
+    profiles: [storage]
+    environment:
+      GARAGE_RPC_SECRET: ${GARAGE_RPC_SECRET:-}
+      GARAGE_ADMIN_TOKEN: ${GARAGE_ADMIN_TOKEN:-}
+    mem_limit: 512m
+    expose:
+      - "3900"
+      - "3903"
+    volumes:
+      - ./deploy/garage/garage.toml:/etc/garage.toml:ro
+      - garage-data:/var/lib/garage
+    healthcheck:
+      test: ["CMD", "/garage", "-c", "/etc/garage.toml", "status"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+
+  garage-init:
+    build:
+      context: .
+      dockerfile: coordinator/Dockerfile
+    profiles: [storage]
+    command: ["python", "/init/init.py"]
+    environment:
+      GARAGE_ADMIN_URL: http://garage:3903
+      GARAGE_ADMIN_TOKEN: ${GARAGE_ADMIN_TOKEN:-}
+      S3_BUCKET: ${S3_BUCKET:-videos}
+      S3_BUCKET_MAX_GB: ${S3_BUCKET_MAX_GB:-50}
+      S3_AGENT_KEY_ID: ${S3_AGENT_KEY_ID:-}
+      S3_AGENT_SECRET: ${S3_AGENT_SECRET:-}
+      S3_READ_KEY_ID: ${S3_READ_KEY_ID:-}
+      S3_READ_SECRET: ${S3_READ_SECRET:-}
+    depends_on:
+      garage:
+        condition: service_healthy
+    volumes:
+      - ./deploy/garage/init.py:/init/init.py:ro
+    restart: "no"
+
 secrets:
   ssh_authorized_keys:
     file: ./deploy/ssh/id_ed25519.pub
@@ -378,6 +432,7 @@ volumes:
   loki-data:
   alloy-data:
   grafana-data:
+  garage-data:
   host-01-agent:
   host-02-agent:
   host-03-agent:

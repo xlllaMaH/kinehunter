@@ -70,6 +70,9 @@ const REASONS: Record<string, string> = {
   ca_missing: "У координатора нет сертификата для агентов",
   enrollment_disabled: "У координатора не задан AGENT_ENROLLMENT_KEY",
   invalid_agent_settings: "Недопустимая настройка агента",
+  storage_error: "Хранилище видео не ответило: ничего не удалено, попробуйте позже",
+  storage_disabled: "Хранилище видео не настроено на сервере",
+  media_not_found: "Такого видео в хранилище нет",
   credentials_unreadable: "Сохранённый доступ не расшифровывается: сменился CREDENTIALS_KEY",
 };
 
@@ -104,6 +107,15 @@ interface Result<T> {
   data?: T;
   error?: unknown;
   response: Response;
+}
+
+/** Как `unwrap`, но отдаёт и сам ответ: нужны заголовки (например, число удалённых видео). */
+export async function unwrapResponse<T>(
+  call: Promise<Result<T>>,
+): Promise<{ data: T; response: Response }> {
+  const { data, error, response } = await call;
+  if (!response.ok) throw toApiError(response.status, error);
+  return { data: data as T, response };
 }
 
 /** Превращает ответ openapi-fetch в значение или ApiError: удобно для useQuery и useMutation. */

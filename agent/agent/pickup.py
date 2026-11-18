@@ -24,7 +24,9 @@ async def pickup_once(client: CoordinatorClient, queue: DownloadQueue, *, free_s
     response = await client.queued_downloads(free_slots)
     added = 0
     for item in response.items:
-        job = DownloadJob(item.item_id, item.external_id, item.manifest_url, item.title)
+        job = DownloadJob(
+            item.item_id, item.external_id, item.manifest_url, item.title, item.poster_url
+        )
         if await queue.put(job):
             added += 1
     return added

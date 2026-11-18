@@ -71,6 +71,9 @@ async def expected(
         "slug": slug_for(settings.seed, video_id),
         "uuid": uuid_for(settings.seed, video_id),
         "size": entry.size if has_file else None,
-        "sha256": expected_sha256(settings.seed, video_id, entry.size) if has_file else None,
+        "sha256": expected_sha256(settings.seed, video_id, entry.size, entry.clip)
+        if has_file
+        else None,
+        "real_clip": entry.clip is not None,
         "segments": segment_count(entry.size, settings.segment_bytes) if has_file else None,
     }

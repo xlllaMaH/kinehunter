@@ -14,6 +14,7 @@ from coordinator.api import (
     errors,
     health,
     jobs,
+    media,
     metrics,
     servers,
     stream,
@@ -111,6 +112,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     application.include_router(audit.router)
     application.include_router(auth.router)
     application.include_router(jobs.router)
+    application.include_router(media.router)
     application.include_router(servers.router)
     application.include_router(terminal.router)
     application.include_router(stream.router)

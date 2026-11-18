@@ -47,6 +47,7 @@ from agent.hls import (
     parse_media_playlist,
     plan_fetches,
 )
+from agent.poster import fetch_poster
 from agent.ratelimit import RateLimiter, ShareLimiter
 from agent.registration import wait_or_stop
 from agent.storage import ItemPaths, StoragePathError, item_paths
@@ -414,6 +415,8 @@ async def process_download(ctx: DownloadContext, job: DownloadJob) -> DownloadOu
     except CoordinatorError as exc:
         logger.warning("download %d: done refused: %s", job.external_id, exc)
         return DownloadOutcome.FAILED
+    if job.poster_url:
+        await fetch_poster(ctx.target, job.poster_url, paths.poster)
     return DownloadOutcome.COMPLETED
 
 

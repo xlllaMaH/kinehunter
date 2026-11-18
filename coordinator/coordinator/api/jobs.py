@@ -6,7 +6,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from datetime import datetime
 from typing import Annotated
 
-from fastapi import APIRouter, Query, Request, status
+from fastapi import APIRouter, Query, Request, Response, status
 from fastapi.responses import StreamingResponse
 from shared.statuses import ItemStatus, JobStatus
 from sqlalchemy import func, select
@@ -31,11 +31,13 @@ from coordinator.api.schemas import (
 from coordinator.db.models import Job, JobWorker
 from coordinator.db.repo import events as events_repo
 from coordinator.db.repo import jobs as jobs_repo
+from coordinator.db.repo import media as media_repo
 from coordinator.domain.enums import EventLevel, OperationResult
 from coordinator.domain.limits import JobLimits
 from coordinator.domain.ranges import IdRange, RangeError
 from coordinator.domain.states import InvalidTransitionError
 from coordinator.services import jobs as jobs_service
+from coordinator.services import storage
 from coordinator.services.jobs import JobValidationError, WorkerAssignment
 
 router = APIRouter(prefix="/api/jobs", tags=["jobs"])
@@ -163,15 +165,51 @@ async def patch_job(job_id: int, body: JobPatchRequest, session: SessionDep) -> 
 
 
 @router.delete("/{job_id}", dependencies=[RequireAdmin], status_code=status.HTTP_204_NO_CONTENT)
-async def delete_job(job_id: int, session: SessionDep) -> None:
+async def delete_job(
+    job_id: int,
+    request: Request,
+    response: Response,
+    session: SessionDep,
+    purge_videos: Annotated[
+        bool, Query(description="удалить и видео задания из хранилища и каталога")
+    ] = False,
+) -> None:
     """Удаляет неактивное задание со всеми его записями (только admin). Идущее, на паузе и
-    останавливающееся нельзя: сначала остановите. Файлы на томах агентов остаются."""
+    останавливающееся нельзя: сначала остановите.
+
+    Без `purge_videos` скачанные видео остаются в «Загрузках» (каталог от заданий не зависит).
+    С `purge_videos=true` сначала удаляются видео задания из хранилища (число в заголовке
+    `X-Videos-Deleted`), и только потом само задание: если хранилище не ответило, не удаляется
+    ничего. Копии на агентах стираются самими агентами после заливки (`DELETE_LOCAL_AFTER_UPLOAD`).
+    """
     try:
+        await jobs_service.ensure_deletable(session, job_id)
+        if purge_videos:
+            deleted = await _purge_videos(request, session, job_id)
+            response.headers["X-Videos-Deleted"] = str(deleted)
+            request.state.audit_details = {"purge_videos": True, "videos_deleted": deleted}
         await jobs_service.delete_job(session, job_id)
     except jobs_service.JobNotFoundError as exc:
         raise ApiError(404, "job_not_found", str(exc)) from exc
     except jobs_service.JobConflictError as exc:
         raise ApiError(409, "job_not_deletable", str(exc)) from exc
+
+
+async def _purge_videos(request: Request, session: AsyncSession, job_id: int) -> int:
+    """Удаляет из хранилища и каталога видео задания. Возвращает, сколько видео удалено."""
+    cfg = request.app.state.settings.s3_admin
+    if cfg is None:
+        raise ApiError(503, "storage_disabled", "the video storage is not configured for deletion")
+    rows = await media_repo.stored_for_job(session, job_id)
+    keys = [k for r in rows for k in storage.video_keys(r.external_id, r.s3_key, r.thumb_key)]
+    try:
+        await storage.delete_objects(cfg, keys)
+    except storage.StorageError as exc:
+        raise ApiError(502, "storage_error", str(exc)) from exc
+    ids = [r.external_id for r in rows]
+    await media_repo.forget(session, ids)
+    await media_repo.forget_files(session, ids)
+    return len(ids)
 
 
 def _conflict(exc: Exception) -> ApiError:

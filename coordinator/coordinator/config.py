@@ -3,12 +3,15 @@
 from functools import lru_cache
 from pathlib import Path
 from typing import Self
+from urllib.parse import urlsplit
 
 from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from shared.config import HARD_MAX_RPS
+from shared.s3 import S3Config
 
 from coordinator.credentials import validate_key
+from coordinator.ssh.unit import S3Env
 
 
 class Settings(BaseSettings):
@@ -36,6 +39,16 @@ class Settings(BaseSettings):
     agent_ca_file: Path | None = Path("/certs/agent-ca.crt")
     agent_dist_dir: Path = Path("/app/agent-dist")
     deploy_register_timeout_s: float = Field(default=90.0, gt=0)
+    s3_endpoint: str = ""
+    s3_bucket: str = "videos"
+    s3_region: str = "garage"
+    s3_read_key_id: str = ""
+    s3_read_secret: SecretStr | None = None
+    s3_presign_ttl_s: int = Field(default=3600, ge=60, le=86400)
+    s3_agent_uploads: bool = False
+    s3_agent_key_id: str = ""
+    s3_agent_secret: SecretStr | None = None
+
     log_level: str = "INFO"
     configure_logs: bool = True
     worker_state_ttl_s: int = Field(default=15, gt=0)
@@ -61,10 +74,60 @@ class Settings(BaseSettings):
     metrics_interval_s: float = Field(default=30.0, gt=0)
     metrics_retention_days: int = Field(default=7, ge=1)
 
-    @field_validator("credentials_key", mode="before")
+    @field_validator("s3_agent_uploads", mode="before")
+    @classmethod
+    def _empty_flag_is_off(cls, value: object) -> object:
+        return False if isinstance(value, str) and not value.strip() else value
+
+    @field_validator("credentials_key", "s3_read_secret", "s3_agent_secret", mode="before")
     @classmethod
     def _empty_key_is_unset(cls, value: object) -> object:
         return None if isinstance(value, str) and not value.strip() else value
+
+    @property
+    def s3(self) -> S3Config | None:
+        """Настройки подписи ссылок; None, пока хранилище не настроено."""
+        if not (self.s3_endpoint and self.s3_read_key_id and self.s3_read_secret):
+            return None
+        return S3Config(
+            endpoint=self.s3_endpoint,
+            bucket=self.s3_bucket,
+            access_key=self.s3_read_key_id,
+            secret_key=self.s3_read_secret.get_secret_value(),
+            region=self.s3_region,
+        )
+
+    @property
+    def s3_admin(self) -> S3Config | None:
+        """Доступ на запись для удаления видео: внутренний адрес и агентский ключ."""
+        if not (self.s3_endpoint and self.s3_agent_key_id and self.s3_agent_secret):
+            return None
+        return S3Config(
+            endpoint=self.s3_endpoint,
+            bucket=self.s3_bucket,
+            access_key=self.s3_agent_key_id,
+            secret_key=self.s3_agent_secret.get_secret_value(),
+            region=self.s3_region,
+        )
+
+    @property
+    def agent_s3(self) -> S3Env | None:
+        """Настройки заливки для агента на сервере; None, если выключено или не хватает данных."""
+        if not (
+            self.s3_agent_uploads
+            and self.s3_endpoint
+            and self.s3_agent_key_id
+            and self.s3_agent_secret
+        ):
+            return None
+        return S3Env(
+            endpoint=self.agent_coordinator_url.rstrip("/") + "/s3",
+            bucket=self.s3_bucket,
+            access_key=self.s3_agent_key_id,
+            secret_key=self.s3_agent_secret.get_secret_value(),
+            region=self.s3_region,
+            sign_host=urlsplit(self.s3_endpoint).netloc,
+        )
 
     @property
     def min_free_bytes(self) -> int:

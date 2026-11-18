@@ -24,6 +24,7 @@ from shared.protocol import (
     QueuedDownloadsResponse,
     RegisterRequest,
     RegisterResponse,
+    UploadDoneRequest,
 )
 from shared.statuses import WorkerStatus
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -222,7 +223,9 @@ async def progress(
         )
     await items.upsert_many(session, chunk.job_id, body.results)
     item_ids = await items.found_item_ids(session, chunk.job_id, body.results)
-    return ProgressResponse(lease_until=chunk.lease_expires_at, item_ids=item_ids)
+    lease_until = chunk.lease_expires_at
+    await session.commit()
+    return ProgressResponse(lease_until=lease_until, item_ids=item_ids)
 
 
 @agent_router.post("/{worker_id}/complete", response_model=OkResponse)
@@ -318,6 +321,7 @@ async def queued_downloads(
                 external_id=o.external_id,
                 manifest_url=o.manifest_url,
                 title=o.title,
+                poster_url=o.poster_url,
             )
             for o in found
         ]
@@ -333,6 +337,7 @@ async def claim_download(
     result = await downloads.claim(session, item_id=body.item_id, worker_id=worker.id)
     match result.outcome:
         case ClaimOutcome.GRANTED:
+            await session.commit()
             return DownloadClaimResponse(granted=True, download_id=result.download_id)
         case ClaimOutcome.BUSY | ClaimOutcome.ALREADY_COMPLETED:
             return DownloadClaimResponse(granted=False)
@@ -340,6 +345,32 @@ async def claim_download(
             raise ApiError(404, "unknown_item", "no such item")
         case _:
             raise ApiError(409, "not_downloadable", "the item has no file to download")
+
+
+@agent_router.post("/{worker_id}/uploads/done", response_model=OkResponse)
+async def finish_upload(
+    body: UploadDoneRequest, session: SessionDep, worker: CurrentWorker
+) -> OkResponse:
+    """Агент залил видео в S3: файлы с этим id и sha256 становятся доступны для просмотра."""
+    marked = await downloads.mark_uploaded(
+        session,
+        external_id=body.external_id,
+        size=body.size,
+        sha256=body.sha256,
+        key=body.key,
+        thumb_key=body.thumb_key,
+    )
+    if marked == 0:
+        raise ApiError(404, "unknown_file", "no such file in the database")
+    await events.record(
+        session,
+        operation="upload.done",
+        result=OperationResult.SUCCESS,
+        external_id=body.external_id,
+        worker_id=worker.id,
+        details={"key": body.key, "size": body.size, "sha256": body.sha256, "files": marked},
+    )
+    return OkResponse()
 
 
 @agent_router.post("/{worker_id}/downloads/done", response_model=OkResponse)
@@ -377,4 +408,5 @@ async def finish_download(
             raise ApiError(409, "download_not_active", "the download was already marked failed")
         case DoneOutcome.CONFLICT:
             raise ApiError(409, "download_conflict", "the download is complete with another file")
+    await session.commit()
     return OkResponse()
