@@ -219,6 +219,7 @@ class MediaMetadata(Model):
     title: Mapped[str | None] = mapped_column(Text)
     page_url: Mapped[str] = mapped_column(Text)
     file_url: Mapped[str | None] = mapped_column(Text)  # у страницы без ссылки на скачивание NULL
+    poster_url: Mapped[str | None] = mapped_column(Text)  # постер страницы (twitter:image), 11.16
     mime: Mapped[str | None] = mapped_column(String(100))
     size: Mapped[int | None] = mapped_column(BigInteger)
 

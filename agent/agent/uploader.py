@@ -16,8 +16,9 @@ from shared.s3 import S3Config
 
 from agent.config import AgentSettings
 from agent.downloader import existing_file
+from agent.poster import read_poster
 from agent.s3 import S3Client, S3Error
-from agent.storage import item_paths
+from agent.storage import POSTER_NAME, item_paths
 from agent.thumbnail import THUMB_NAME, make_thumbnail
 
 logger = logging.getLogger("agent.upload")
@@ -79,11 +80,18 @@ async def _ensure_thumbnail(
     Сбой превью не ошибка заливки: возвращается None и видео остаётся без картинки.
     """
     key = thumb_key(external_id)
+    poster = await asyncio.to_thread(read_poster, directory / POSTER_NAME)
     try:
         if not refresh:
             info = await s3.head(key)
             if info is not None and info.size > 0:
-                return key
+                # кадр ffmpeg, залитый раньше, заменяется постером сайта, если он появился
+                if poster is None or info.metadata.get("source") == "poster":
+                    return key
+        if poster is not None:  # оригинальный постер сайта лучше кадра
+            data, mime = poster
+            await s3.put_bytes(key, data, mime, {"source": "poster"})
+            return key
         temp = directory / f"{THUMB_NAME}.part"
         try:
             if not await make_thumbnail(video, temp):
@@ -91,7 +99,7 @@ async def _ensure_thumbnail(
             data = await asyncio.to_thread(temp.read_bytes)
         finally:
             await asyncio.to_thread(temp.unlink, True)
-        await s3.put_bytes(key, data, "image/jpeg")
+        await s3.put_bytes(key, data, "image/jpeg", {"source": "frame"})
     except S3Error as exc:
         logger.warning("thumbnail of %d was not uploaded: %s", external_id, exc)
         return None

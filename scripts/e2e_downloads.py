@@ -188,20 +188,25 @@ async def main() -> int:
                 clips += 1
                 if body[4:8] != b"ftyp":
                     problems.append(f"{row.external_id}: a real clip is not an mp4 in S3")
-                # превью: ключ в базе (хотя бы у одной записи видео) и настоящий JPEG в хранилище
-                thumb_key = thumb_of.get(row.external_id)
-                if thumb_key != f"{row.external_id}/thumb.jpg":
-                    problems.append(f"{row.external_id}: a real clip has no thumbnail key")
-                else:
-                    t_status, t_body, _ = get(GARAGE + presign_get(cfg, thumb_key, expires=300))
-                    if t_status != 200 or t_body[:3] != JPEG_MAGIC:
-                        problems.append(f"{row.external_id}: the thumbnail in S3 is not a JPEG")
-                    else:
-                        thumbs += 1
-            elif row.external_id in thumb_of:
-                problems.append(f"{row.external_id}: random bytes must not have a thumbnail")
+            # превью: оригинальный постер страницы (его отдаёт мок), байт в байт; ключ в базе хотя
+            # бы у одной записи видео (одно видео бывает скачано в нескольких заданиях)
+            thumb_key = thumb_of.get(row.external_id)
+            if thumb_key != f"{row.external_id}/thumb.jpg":
+                problems.append(f"{row.external_id}: the video has no thumbnail key")
+                continue
+            t_status, t_body, _ = get(GARAGE + presign_get(cfg, thumb_key, expires=300))
+            p_status, poster, _ = get(f"{MOCK}/posters/{truth['uuid']}/poster.jpg")
+            if t_status != 200 or p_status != 200 or t_body[:3] != JPEG_MAGIC:
+                problems.append(f"{row.external_id}: the thumbnail in S3 is not a JPEG")
+            elif t_body != poster:
+                problems.append(f"{row.external_id}: the thumbnail is not the site's poster")
+            else:
+                thumbs += 1
         logger.info(
-            "bytes verified: %d videos, %d real mp4 clips, %d thumbnails", len(rows), clips, thumbs
+            "bytes verified: %d videos, %d real mp4 clips, %d site posters as thumbnails",
+            len(rows),
+            clips,
+            thumbs,
         )
         if rows and clips == 0:
             problems.append("no real mp4 clips among the videos (MOCK_REAL_CLIP_RATIO is 0?)")

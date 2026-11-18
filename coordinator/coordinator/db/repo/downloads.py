@@ -298,6 +298,7 @@ class Orphan:
     external_id: int
     manifest_url: str
     title: str | None
+    poster_url: str | None = None
 
 
 async def orphans(
@@ -328,7 +329,13 @@ async def orphans(
         Item.updated_at < func.clock_timestamp() - timedelta(seconds=found_older_than_s),
     )
     rows = await session.execute(
-        select(Item.id, Item.external_id, MediaMetadata.file_url, MediaMetadata.title)
+        select(
+            Item.id,
+            Item.external_id,
+            MediaMetadata.file_url,
+            MediaMetadata.title,
+            MediaMetadata.poster_url,
+        )
         .join(Job, Job.id == Item.job_id)
         .join(MediaMetadata, MediaMetadata.item_id == Item.id)
         .where(
@@ -340,4 +347,4 @@ async def orphans(
         .order_by(Item.id)
         .limit(limit)
     )
-    return [Orphan(r.id, r.external_id, r.file_url, r.title) for r in rows]
+    return [Orphan(r.id, r.external_id, r.file_url, r.title, r.poster_url) for r in rows]

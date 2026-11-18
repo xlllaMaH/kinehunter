@@ -159,6 +159,7 @@ async def test_found_pages_keep_their_metadata(api: Api) -> None:
                 title="Название\x00 урока",
                 page_url="http://mock/5",
                 file_url="http://mock/5/f.mp4",
+                poster_url="http://mock/posters/5.jpg",
                 size=10,
             )
         ],
@@ -166,11 +167,13 @@ async def test_found_pages_keep_their_metadata(api: Api) -> None:
     )
     rows = await sql(
         api,
-        "SELECT m.title, m.page_url, m.file_url, m.size FROM media_metadata m "
+        "SELECT m.title, m.page_url, m.file_url, m.size, m.poster_url FROM media_metadata m "
         "JOIN items i ON i.id = m.item_id WHERE i.job_id = :j",
         j=job_id,
     )
-    assert rows == [("Название урока", "http://mock/5", "http://mock/5/f.mp4", 10)]
+    assert rows == [
+        ("Название урока", "http://mock/5", "http://mock/5/f.mp4", 10, "http://mock/posters/5.jpg")
+    ]
 
 
 async def test_a_repeated_batch_changes_nothing(api: Api) -> None:

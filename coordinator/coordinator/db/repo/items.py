@@ -121,6 +121,7 @@ async def _upsert_metadata(
             "title": results[external_id].title,
             "page_url": results[external_id].page_url,
             "file_url": results[external_id].file_url,
+            "poster_url": results[external_id].poster_url,
             "mime": results[external_id].mime,
             "size": results[external_id].size,
         }
@@ -137,6 +138,7 @@ async def _upsert_metadata(
                 "page_url": stmt.excluded.page_url,
                 "title": func.coalesce(stmt.excluded.title, _META.title),
                 "file_url": func.coalesce(stmt.excluded.file_url, _META.file_url),
+                "poster_url": func.coalesce(stmt.excluded.poster_url, _META.poster_url),
                 "mime": func.coalesce(stmt.excluded.mime, _META.mime),
                 "size": func.coalesce(stmt.excluded.size, _META.size),
             },

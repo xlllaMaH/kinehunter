@@ -4007,6 +4007,18 @@
             ],
             "title": "File Url"
           },
+          "poster_url": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 2048
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Poster Url"
+          },
           "mime": {
             "anyOf": [
               {
@@ -4839,6 +4851,18 @@
               }
             ],
             "title": "Title"
+          },
+          "poster_url": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 2048
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Poster Url"
           }
         },
         "additionalProperties": false,

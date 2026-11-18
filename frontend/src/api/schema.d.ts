@@ -1089,6 +1089,8 @@ export interface components {
             page_url?: string | null;
             /** File Url */
             file_url?: string | null;
+            /** Poster Url */
+            poster_url?: string | null;
             /** Mime */
             mime?: string | null;
             /** Size */
@@ -1356,6 +1358,8 @@ export interface components {
             manifest_url: string;
             /** Title */
             title?: string | null;
+            /** Poster Url */
+            poster_url?: string | null;
         };
         /**
          * QueuedDownloadsRequest

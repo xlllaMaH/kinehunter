@@ -18,6 +18,7 @@ class DownloadJob:
     external_id: int  # номер видео: по нему строится путь на диске
     manifest_url: str  # адрес мастер-плейлиста HLS
     title: str | None = None
+    poster_url: str | None = None  # постер страницы (11.16): станет превью
 
 
 class DownloadQueue:

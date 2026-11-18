@@ -328,6 +328,7 @@ async def queued_downloads(
                 external_id=o.external_id,
                 manifest_url=o.manifest_url,
                 title=o.title,
+                poster_url=o.poster_url,
             )
             for o in found
         ]

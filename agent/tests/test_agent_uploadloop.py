@@ -402,3 +402,79 @@ async def test_a_video_uploaded_before_thumbnails_gets_one_without_resending_the
     assert not [r for r in fake.requests if r[1] == "84/video.mp4" and r[0] != "HEAD"]
     assert coordinator.thumb_keys == ["84/thumb.jpg"]
     assert scan_unuploaded(tmp_path) == []
+
+
+POSTER = bytes([0xFF, 0xD8, 0xFF, 0xE0]) + b"site-poster" * 20
+
+
+def put_poster(root: Path, external_id: int, data: bytes = POSTER) -> None:
+    (item_paths(root, external_id).directory / "poster.jpg").write_bytes(data)
+
+
+async def test_the_site_poster_is_the_thumbnail_and_no_frame_is_taken(
+    fake: FakeS3, tmp_path: Path, thumbs: list[Path]
+) -> None:
+    make_video(tmp_path, 90, b"p" * 2000)
+    put_poster(tmp_path, 90)
+    coordinator = FakeCoordinator()
+    ctx = make_ctx(fake, tmp_path, coordinator)
+    assert await process_upload(ctx, 90) is UploadOutcome.UPLOADED
+    assert fake.objects["90/thumb.jpg"] == (POSTER, {"source": "poster"})
+    assert not thumbs  # ffmpeg не понадобился
+    assert coordinator.thumb_keys == ["90/thumb.jpg"]
+
+
+async def test_the_poster_keeps_its_own_image_type(fake: FakeS3, tmp_path: Path) -> None:
+    make_video(tmp_path, 91, b"q" * 1500)
+    png = bytes([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]) + b"png" * 30
+    put_poster(tmp_path, 91, png)
+    sent: list[str] = []
+    original = fake.handle
+
+    def spy(request: httpx.Request) -> httpx.Response:
+        if request.method == "PUT" and request.url.path.endswith("91/thumb.jpg"):
+            sent.append(request.headers["content-type"])
+        return original(request)
+
+    s3 = S3Client(
+        CFG, httpx.AsyncClient(transport=httpx.MockTransport(spy)), part_size=1000, backoff_s=0
+    )
+    ctx = UploadContext(
+        client=FakeCoordinator(), s3=s3, storage=tmp_path, stop=asyncio.Event(), pause=no_pause
+    )  # type: ignore[arg-type]
+    await process_upload(ctx, 91)
+    assert sent == ["image/png"]
+
+
+async def test_something_that_is_not_an_image_falls_back_to_the_frame(
+    fake: FakeS3, tmp_path: Path, thumbs: list[Path]
+) -> None:
+    make_video(tmp_path, 92, b"r" * 1500)
+    put_poster(tmp_path, 92, b"<html>login page</html>")
+    ctx = make_ctx(fake, tmp_path, FakeCoordinator())
+    await process_upload(ctx, 92)
+    assert fake.objects["92/thumb.jpg"][1] == {"source": "frame"}
+    assert len(thumbs) == 1
+
+
+async def test_a_poster_that_appears_later_replaces_an_earlier_frame_once(
+    fake: FakeS3, tmp_path: Path, thumbs: list[Path]
+) -> None:
+    make_video(tmp_path, 93, b"s" * 2000)
+    ctx = make_ctx(fake, tmp_path, FakeCoordinator())
+    await process_upload(ctx, 93)  # сначала кадр
+    assert fake.objects["93/thumb.jpg"][1] == {"source": "frame"}
+    put_poster(tmp_path, 93)
+    await process_upload(ctx, 93)  # видео уже в хранилище, а превью заменилось на постер
+    assert fake.objects["93/thumb.jpg"] == (POSTER, {"source": "poster"})
+    fake.requests.clear()
+    await process_upload(ctx, 93)  # и больше не перезаливается
+    assert not [r for r in fake.requests if r[0] == "PUT" and r[1].endswith("thumb.jpg")]
+
+
+async def test_the_poster_is_removed_with_the_local_copy(fake: FakeS3, tmp_path: Path) -> None:
+    make_video(tmp_path, 94, b"t" * 1500)
+    put_poster(tmp_path, 94)
+    ctx = make_ctx(fake, tmp_path, FakeCoordinator(), delete_local=True)
+    await process_upload(ctx, 94)
+    assert not item_paths(tmp_path, 94).directory.exists()

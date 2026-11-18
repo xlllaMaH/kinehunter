@@ -191,6 +191,7 @@ class ItemResult(ProtocolModel):
     title: Annotated[CleanLine, Field(max_length=2000)] | None = None
     page_url: Annotated[CleanLine, Field(max_length=2048)] | None = None
     file_url: Annotated[CleanLine, Field(max_length=2048)] | None = None
+    poster_url: Annotated[CleanLine, Field(max_length=2048)] | None = None
     mime: Annotated[CleanLine, Field(max_length=100)] | None = None
     size: Annotated[int, Field(ge=0)] | None = None
     error: Annotated[CleanText, Field(max_length=2000)] | None = None
@@ -238,6 +239,7 @@ class QueuedDownload(ProtocolModel):
     external_id: Annotated[int, Field(ge=0)]
     manifest_url: Annotated[CleanLine, Field(max_length=2048)]  # откуда качать (из метаданных)
     title: Annotated[CleanLine, Field(max_length=2000)] | None = None
+    poster_url: Annotated[CleanLine, Field(max_length=2048)] | None = None
 
 
 class QueuedDownloadsResponse(ProtocolModel):

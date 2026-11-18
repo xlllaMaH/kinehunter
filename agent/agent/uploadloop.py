@@ -23,7 +23,7 @@ from agent import metrics
 from agent.client import CoordinatorClient, CoordinatorError, TransientError, UnauthorizedError
 from agent.registration import wait_or_stop
 from agent.s3 import S3Client
-from agent.storage import METADATA_NAME, VIDEO_NAME, item_paths
+from agent.storage import METADATA_NAME, POSTER_NAME, VIDEO_NAME, item_paths
 from agent.uploader import UploadError, UploadResult, upload_item, video_key
 
 logger = logging.getLogger("agent.upload")
@@ -139,7 +139,7 @@ def _write_marker(root: Path, external_id: int, result: UploadResult, *, recorde
 def _delete_local(root: Path, external_id: int) -> None:
     """Убирает локальную копию (видео, метаданные, метку) и пустой каталог."""
     directory = item_paths(root, external_id).directory
-    for name in (VIDEO_NAME, METADATA_NAME, UPLOADED_NAME):
+    for name in (VIDEO_NAME, METADATA_NAME, UPLOADED_NAME, POSTER_NAME):
         with suppress(OSError):
             (directory / name).unlink()
     with suppress(OSError):
