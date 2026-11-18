@@ -104,6 +104,8 @@ curl localhost:8001/_admin/expected/16      # эталон мока для id 16
 | `make s3-env` | дописать в `.env` недостающие секреты хранилища Garage (значения не печатает) |
 | `make up-storage` / `make up-real-storage` | стенд с хранилищем видео Garage и заливкой (профиль `storage`), на моке (с настоящими mp4-роликами у половины найденных) / на настоящем сайте |
 | `make e2e-downloads` | приёмка страницы «Загрузки»: задание на моке, заливка, сверка байт, поиск, просмотр через nginx с Range (нужен `make up-storage`) |
+| `make up-server` / `make seed-server` / `make down-server` | стенд на настоящем сервере (этап 12): Garage, Grafana, координатор, страница, без мока и встроенных агентов; роли и admin; остановка |
+| `make certs-server` / `make certs-server-renew` | сертификат сервера с адресом из `CERT_HOSTS` в `.env` / выпустить заново |
 | `make check-alerts` | проверить правила тревог Prometheus и их тесты (promtool) |
 | `make logs` | логи сервисов |
 | `make migrate` | применить миграции Alembic |
@@ -201,6 +203,15 @@ Prometheus, Loki, Grafana Alloy, Grafana и node_exporter у каждого аг
 `CREDENTIALS_KEY` нужно добавить в `.env` один раз (команда генерации в `.env.example`); без него страницы выключены.
 Демо: `make up-hosts` поднимает три контейнера с systemd и sshd (вход по ключу `deploy/ssh/id_ed25519`), на них можно
 развернуть агентов через страницу «Серверы» или проверить всё командой `make e2e-ssh`.
+
+## Настоящие серверы (этап 12)
+
+Стенд можно перенести на VPS: координатор, Postgres, Redis, Garage, Grafana и страница на одном сервере
+(`docker-compose.server.yml`, `make up-server`), агенты на других серверах ставятся со страницы «Серверы».
+Наружу открыт только 443 (страница, API, `/s3/` для агентов, Grafana по `/grafana/`) и SSH; сертификат
+самоподписанный, с адресом сервера в SAN (`CERT_HOSTS`). Мок и встроенные агенты на сервере не запускаются.
+Резервных копий нет: единственная копия видео лежит в томе `garage-data`. Пошаговая инструкция с командами:
+[docs/server-setup.md](docs/server-setup.md); скрипты подготовки серверов и `.env` в `deploy/server/`.
 
 ## Структура репозитория
 
