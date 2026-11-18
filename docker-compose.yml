@@ -164,6 +164,9 @@ services:
       MOCK_FOUND_RATIO: ${MOCK_FOUND_RATIO:-0.05}
       MOCK_MIN_SIZE: ${MOCK_MIN_SIZE:-65536}
       MOCK_MAX_SIZE: ${MOCK_MAX_SIZE:-2097152}
+      # Доля найденных видео с настоящим mp4-роликом (11.03). 0: случайные байты (для e2e2 нужны
+      # большие файлы), `make up-storage` включает 0.5, чтобы видео на странице «Загрузки» играли
+      MOCK_REAL_CLIP_RATIO: ${MOCK_REAL_CLIP_RATIO:-0}
     ports:
       - "${MOCK_PORT:-8001}:8001"
     healthcheck:

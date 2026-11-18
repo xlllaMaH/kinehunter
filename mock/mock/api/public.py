@@ -110,7 +110,7 @@ async def media(key: str, quality: int, settings: SettingsDep) -> Response:
     entry = _hls_entry(key, settings)
     if isinstance(entry, Response):
         return entry
-    chosen = variant(quality, entry.size)
+    chosen = variant(quality, entry.size, real_clip=entry.clip is not None)
     if chosen is None:
         return PlainTextResponse("not found", status_code=404)
     text = media_playlist(quality, chosen.size, settings.segment_bytes, settings.segment_seconds)
@@ -124,7 +124,7 @@ async def segment(
     entry = _hls_entry(key, settings)
     if isinstance(entry, Response):
         return entry
-    chosen = variant(quality, entry.size)
+    chosen = variant(quality, entry.size, real_clip=entry.clip is not None)
     bounds = None if chosen is None else segment_bounds(chosen.size, settings.segment_bytes, index)
     if chosen is None or bounds is None:
         return PlainTextResponse("not found", status_code=404)
@@ -142,7 +142,15 @@ async def segment(
         headers["Content-Range"] = f"bytes {first}-{last}/{length}"
         length = last - first + 1
     return StreamingResponse(
-        iter_content(settings.seed, entry.video_id, chosen.size, offset, length, salt=chosen.salt),
+        iter_content(
+            settings.seed,
+            entry.video_id,
+            chosen.size,
+            offset,
+            length,
+            salt=chosen.salt,
+            clip=entry.clip,
+        ),
         status_code=status,
         media_type=SEGMENT_MIME,
         headers=headers,

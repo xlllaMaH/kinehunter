@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from enum import StrEnum
 
 from mock.config import Settings
+from mock.domain.clips import clips
 
 # Доли исходов помимо найденных (доля найденных задаётся Settings.found_ratio).
 FORBIDDEN_RATIO = 0.005
@@ -41,6 +42,7 @@ class Entry:
     outcome: Outcome
     title: str
     size: int
+    clip: int | None = None  # номер настоящего ролика (clips.py) или None: случайные байты
 
     @property
     def found(self) -> bool:
@@ -82,4 +84,17 @@ def resolve(video_id: int, settings: Settings) -> Entry:
     span = settings.max_size - settings.min_size + 1
     size = settings.min_size + int(_unit(settings.seed, video_id, "size") * span)
     title = _title(settings.seed, video_id)
-    return Entry(video_id=video_id, outcome=outcome, title=title, size=size)
+    clip = _clip_index(video_id, outcome, settings)
+    if clip is not None:
+        size = len(clips()[clip])
+    return Entry(video_id=video_id, outcome=outcome, title=title, size=size, clip=clip)
+
+
+def _clip_index(video_id: int, outcome: Outcome, settings: Settings) -> int | None:
+    """Номер настоящего ролика для найденного видео из доли `real_clip_ratio`, иначе None."""
+    available = clips()
+    if outcome is not Outcome.FOUND or not available or settings.real_clip_ratio <= 0:
+        return None
+    if _unit(settings.seed, video_id, "clip") >= settings.real_clip_ratio:
+        return None
+    return int(_unit(settings.seed, video_id, "clipkind") * len(available))

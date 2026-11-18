@@ -26,11 +26,15 @@ class Variant:
     salt: str  # у лучшего варианта пустая: его байты это основной файл
 
 
-def variant(quality: int, full_size: int) -> Variant | None:
-    """Вариант качества или None, если такого нет. Лучший равен основному файлу по размеру."""
+def variant(quality: int, full_size: int, *, real_clip: bool = False) -> Variant | None:
+    """Вариант качества или None, если такого нет. Лучший равен основному файлу по размеру.
+
+    У настоящего ролика (11.03) все варианты это тот же файл: что бы ни выбрал агент, получится
+    играбельный mp4.
+    """
     if quality not in QUALITIES:
         return None
-    if quality == BEST_QUALITY:
+    if quality == BEST_QUALITY or real_clip:
         return Variant(quality, full_size, "")
     return Variant(quality, max(1, full_size * quality // BEST_QUALITY), f"q{quality}")
 

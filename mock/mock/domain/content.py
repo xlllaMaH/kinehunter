@@ -4,6 +4,8 @@ import hashlib
 from collections.abc import Iterator
 from functools import lru_cache
 
+from mock.domain.clips import clips
+
 BLOCK_SIZE = 4096  # весь файл — последовательность таких блоков
 
 
@@ -34,20 +36,27 @@ def iter_content(
     length: int | None = None,
     chunk_size: int = 64 * 1024,
     salt: str = "",
+    clip: int | None = None,
 ) -> Iterator[bytes]:
-    """Отдаёт файл размером `size` кусками; можно взять только часть (offset, length)."""
+    """Отдаёт файл размером `size` кусками; можно взять только часть (offset, length).
+
+    С `clip` содержимое это настоящий mp4-ролик (clips.py), а не детерминированные байты.
+    """
     end = size if length is None else min(size, offset + length)
     position = offset
     while position < end:
         step = min(chunk_size, end - position)
-        yield read_range(seed, video_id, position, step, salt)
+        if clip is None:
+            yield read_range(seed, video_id, position, step, salt)
+        else:
+            yield clips()[clip][position : position + step]
         position += step
 
 
 @lru_cache(maxsize=4096)
-def expected_sha256(seed: int, video_id: int, size: int) -> str:
+def expected_sha256(seed: int, video_id: int, size: int, clip: int | None = None) -> str:
     """Эталонный sha256 файла: считается при первом обращении, дальше берётся из кэша."""
     digest = hashlib.sha256()
-    for chunk in iter_content(seed, video_id, size):
+    for chunk in iter_content(seed, video_id, size, clip=clip):
         digest.update(chunk)
     return digest.hexdigest()

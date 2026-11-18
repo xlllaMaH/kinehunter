@@ -45,7 +45,7 @@ s3-env: ## Дописать в .env недостающие секреты хра
 
 up-storage: .env deploy/certs/server.crt ## Стенд с хранилищем видео Garage (профиль storage; секреты: make s3-env)
 	@for v in GARAGE_RPC_SECRET GARAGE_ADMIN_TOKEN S3_AGENT_KEY_ID S3_AGENT_SECRET S3_READ_KEY_ID S3_READ_SECRET; do grep -qE "^$$v=.+" .env || { echo "В .env нет $$v: выполни make s3-env"; exit 1; }; done
-	docker compose --profile storage up -d --wait
+	MOCK_REAL_CLIP_RATIO=$${MOCK_REAL_CLIP_RATIO:-0.5} docker compose --profile storage up -d --wait
 	docker compose wait migrate garage-init
 
 up-real-storage: .env deploy/certs/server.crt ## То же на настоящем kinescope.io (up-real + профиль storage)
