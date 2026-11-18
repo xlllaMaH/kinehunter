@@ -24,6 +24,10 @@ if [[ "${DRY_RUN:-0}" != "1" && "$(id -u)" -ne 0 ]]; then
   exit 1
 fi
 
+# 0. Инструменты для make и сертификата
+run apt-get update
+run apt-get install -y make git openssl curl
+
 # 1. Docker и compose
 compose_ok() {
   command -v docker >/dev/null 2>&1 || return 1

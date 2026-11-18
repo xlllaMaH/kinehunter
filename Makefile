@@ -70,7 +70,7 @@ up-server: ## Поднять стенд на сервере: Garage, Grafana, к
 	bash deploy/server/preflight.sh
 	$(SERVER_COMPOSE) up -d --wait garage
 	$(SERVER_COMPOSE) run --rm --no-deps garage-init
-	$(SERVER_COMPOSE) up -d --wait --scale garage-init=0
+	$(SERVER_COMPOSE) up -d --build --wait --scale garage-init=0
 	$(SERVER_COMPOSE) wait migrate
 
 seed-server: ## Создать роли и admin на сервере (пароль из ADMIN_PASSWORD в .env; агентов не создаёт; идемпотентно)
