@@ -227,7 +227,12 @@ async def progress(
         )
     await items.upsert_many(session, chunk.job_id, body.results)
     item_ids = await items.found_item_ids(session, chunk.job_id, body.results)
-    return ProgressResponse(lease_until=chunk.lease_expires_at, item_ids=item_ids)
+    # Коммит до ответа: общая транзакция запроса закрывается уже после отправки ответа, и агент
+    # успевал прийти с claim по этим item_ids раньше коммита и получал 404 unknown_item (скачивание
+    # шло рывками: брошенное подбирал только pickup раз в 15 с)
+    lease_until = chunk.lease_expires_at
+    await session.commit()
+    return ProgressResponse(lease_until=lease_until, item_ids=item_ids)
 
 
 @agent_router.post("/{worker_id}/complete", response_model=OkResponse)
@@ -407,4 +412,7 @@ async def finish_download(
             raise ApiError(409, "download_not_active", "the download was already marked failed")
         case DoneOutcome.CONFLICT:
             raise ApiError(409, "download_conflict", "the download is complete with another file")
+    # Коммит до ответа: общая транзакция запроса закрывается после отправки ответа, а агент сразу
+    # заливает файл в S3 и шлёт uploads/done, который не находил файл (404 unknown_file)
+    await session.commit()
     return OkResponse()

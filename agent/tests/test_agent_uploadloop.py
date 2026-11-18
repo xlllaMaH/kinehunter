@@ -125,9 +125,10 @@ async def test_a_coordinator_that_does_not_know_the_file_keeps_the_local_copy(
 ) -> None:
     make_video(tmp_path, 5, b"e" * 1200)
     coordinator = FakeCoordinator()
-    coordinator.errors = [CoordinatorError(404, "unknown_file", "no such file")]
+    coordinator.errors = [CoordinatorError(404, "unknown_file", "no such file")] * 10
     ctx = make_ctx(fake, tmp_path, coordinator, delete_local=True)
     assert await process_upload(ctx, 5) is UploadOutcome.UNRECORDED
+    assert len(coordinator.calls) == ctx.max_attempts  # сперва повторы: это могла быть гонка
     assert item_paths(tmp_path, 5).video.exists()  # не удаляем: координатор о файле не знает
     marker = json.loads((item_paths(tmp_path, 5).directory / UPLOADED_NAME).read_text("utf-8"))
     assert marker["recorded"] is False
@@ -281,3 +282,26 @@ async def test_metrics_count_outcomes_and_only_sent_bytes(fake: FakeS3, tmp_path
     assert _sample("vd_agent_uploads_total", outcome="already") == before_already + 1
     assert _sample("vd_agent_upload_bytes_total") == before_bytes + 2000  # повтор байтов не добавил
     assert _sample("vd_agent_upload_duration_seconds_count") >= 2
+
+
+async def test_a_404_that_goes_away_is_a_race_not_an_unknown_file(
+    fake: FakeS3, tmp_path: Path
+) -> None:
+    # координатор ещё не закоммитил done: первый uploads/done видит «нет такого файла»
+    make_video(tmp_path, 70, b"r" * 1200)
+    coordinator = FakeCoordinator()
+    coordinator.errors = [CoordinatorError(404, "unknown_file", "no such file")]
+    ctx = make_ctx(fake, tmp_path, coordinator, delete_local=True)
+    outcome = await process_upload(ctx, 70)
+    assert outcome in (UploadOutcome.UPLOADED, UploadOutcome.ALREADY)
+    assert len(coordinator.calls) == 2
+    assert not item_paths(tmp_path, 70).directory.exists()  # координатор подтвердил: можно удалять
+
+
+def test_scanner_rechecks_files_the_coordinator_did_not_know(tmp_path: Path) -> None:
+    sha = make_video(tmp_path, 71, b"u" * 100)
+    marker = item_paths(tmp_path, 71).directory / UPLOADED_NAME
+    marker.write_text(json.dumps({"sha256": sha, "recorded": False}), encoding="utf-8")
+    assert scan_unuploaded(tmp_path) == [71]
+    marker.write_text(json.dumps({"sha256": sha, "recorded": True}), encoding="utf-8")
+    assert scan_unuploaded(tmp_path) == []

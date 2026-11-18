@@ -105,7 +105,12 @@ def scan_unuploaded(root: Path) -> list[int]:
             if metadata is None:
                 continue  # скачивание не дописало metadata.json: файл ещё не готов
             marker = _read_json(directory / UPLOADED_NAME)
-            if marker is None or marker.get("sha256") != metadata.get("sha256"):
+            # метка «координатор не знает файл» перепроверяется: это могла быть гонка с done
+            if (
+                marker is None
+                or marker.get("sha256") != metadata.get("sha256")
+                or marker.get("recorded") is False
+            ):
                 found.append(int(directory.name))
     return found
 
@@ -134,8 +139,15 @@ def _delete_local(root: Path, external_id: int) -> None:
         directory.rmdir()
 
 
-async def _attempt(ctx: UploadContext, external_id: int) -> tuple[UploadOutcome, bool]:
-    """Одна попытка. Возвращает (исход, можно ли повторить при неудаче)."""
+async def _attempt(
+    ctx: UploadContext, external_id: int, *, final: bool
+) -> tuple[UploadOutcome, bool]:
+    """Одна попытка. Возвращает (исход, можно ли повторить при неудаче).
+
+    `final`: последняя попытка. Ответ 404 «такого файла нет» до неё считается возможной гонкой
+    (координатор мог ещё не закоммитить `done`) и повторяется; на последней файл признаётся
+    неизвестным координатору (например, задание удалено).
+    """
     try:
         result = await upload_item(ctx.s3, ctx.storage, external_id)
     except UploadError as exc:
@@ -151,6 +163,8 @@ async def _attempt(ctx: UploadContext, external_id: int) -> tuple[UploadOutcome,
         if exc.status != 404:
             logger.warning("upload %d: the coordinator refused: %s", external_id, exc)
             return UploadOutcome.FAILED, False
+        if not final:
+            return UploadOutcome.FAILED, True
         # координатор такого файла не знает (задание удалено): объект в хранилище остаётся
         logger.warning("upload %d: the coordinator does not know the file", external_id)
         recorded = False
@@ -181,7 +195,9 @@ async def _with_retries(ctx: UploadContext, external_id: int) -> UploadOutcome:
             return UploadOutcome.STOPPED
         ctx.active.add(external_id)
         try:
-            outcome, retryable = await _attempt(ctx, external_id)
+            outcome, retryable = await _attempt(
+                ctx, external_id, final=attempt + 1 == ctx.max_attempts
+            )
         finally:
             ctx.active.discard(external_id)
         if outcome is not UploadOutcome.FAILED or not retryable:
