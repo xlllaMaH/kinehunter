@@ -1,7 +1,7 @@
 SHELL := bash
 .DEFAULT_GOAL := help
 
-.PHONY: help install up up-real up-obs up-real-obs check-alerts ssh-keys up-hosts e2e-ssh down logs lint lint-py lint-front fmt test test-py test-front front-install front-build front-dev api-gen migrate seed e2e e2e2 stop-worker-02 start-worker-02 certs certs-renew
+.PHONY: help install up up-real up-obs up-real-obs s3-env up-storage up-real-storage check-alerts ssh-keys up-hosts e2e-ssh e2e-downloads down logs lint lint-py lint-front fmt test test-py test-front front-install front-build front-dev api-gen migrate seed e2e e2e2 stop-worker-02 start-worker-02 certs certs-renew
 
 help: ## Показать список команд
 	@grep -E '^[a-z0-9-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  make %-16s %s\n", $$1, $$2}'
@@ -40,6 +40,23 @@ up-real-obs: .env deploy/certs/server.crt ## То же на настоящем k
 	docker compose -f docker-compose.yml -f docker-compose.real.yml --profile observability up -d --wait
 	docker compose wait migrate
 
+s3-env: ## Дописать в .env недостающие секреты хранилища Garage (значения не печатает; существующие строки не трогает)
+	python scripts/s3_env.py
+
+up-storage: .env deploy/certs/server.crt ## Стенд с хранилищем видео Garage (профиль storage; секреты: make s3-env)
+	@for v in GARAGE_RPC_SECRET GARAGE_ADMIN_TOKEN S3_AGENT_KEY_ID S3_AGENT_SECRET S3_READ_KEY_ID S3_READ_SECRET; do grep -qE "^$$v=.+" .env || { echo "В .env нет $$v: выполни make s3-env"; exit 1; }; done
+	docker compose --profile storage up -d --wait garage
+	docker compose --profile storage run --rm --no-deps garage-init
+	AGENT_S3_ENDPOINT=http://garage:3900 MOCK_REAL_CLIP_RATIO=$${MOCK_REAL_CLIP_RATIO:-0.5} docker compose --profile storage up -d --wait --scale garage-init=0
+	docker compose wait migrate
+
+up-real-storage: .env deploy/certs/server.crt ## То же на настоящем kinescope.io (up-real + профиль storage)
+	@for v in GARAGE_RPC_SECRET GARAGE_ADMIN_TOKEN S3_AGENT_KEY_ID S3_AGENT_SECRET S3_READ_KEY_ID S3_READ_SECRET; do grep -qE "^$$v=.+" .env || { echo "В .env нет $$v: выполни make s3-env"; exit 1; }; done
+	docker compose --profile storage up -d --wait garage
+	docker compose --profile storage run --rm --no-deps garage-init
+	AGENT_S3_ENDPOINT=http://garage:3900 docker compose -f docker-compose.yml -f docker-compose.real.yml --profile storage up -d --wait --scale garage-init=0
+	docker compose wait migrate
+
 check-alerts: ## Проверить правила тревог Prometheus и их тесты (promtool из образа Prometheus)
 	docker compose --profile observability run --rm --no-deps --entrypoint sh -v "$(CURDIR)/deploy/prometheus:/p:ro" prometheus -c "promtool check rules /p/rules/alerts.yml && cd /p/tests && promtool test rules alerts_test.yml"
 
@@ -56,8 +73,12 @@ e2e-ssh: .env ssh-keys ## Приёмка этапа 9: деплой агенто
 	MSYS_NO_PATHCONV=1 TARGET_BASE_URL= docker compose exec -T coordinator sh -c 'cat > /tmp/e2e_key && chmod 600 /tmp/e2e_key' < deploy/ssh/id_ed25519
 	MSYS_NO_PATHCONV=1 TARGET_BASE_URL= docker compose exec -T coordinator python /tmp/e2e_ssh.py $(ARGS); status=$$?; MSYS_NO_PATHCONV=1 TARGET_BASE_URL= docker compose exec -T coordinator rm -f /tmp/e2e_key /tmp/e2e_ssh.py; exit $$status
 
+e2e-downloads: .env ## Приёмка страницы «Загрузки»: задание на моке, заливка в Garage, поиск и просмотр через nginx (нужен make up-storage)
+	MSYS_NO_PATHCONV=1 TARGET_BASE_URL= docker compose exec -T coordinator sh -c 'cat > /tmp/e2e_downloads.py' < scripts/e2e_downloads.py
+	MSYS_NO_PATHCONV=1 TARGET_BASE_URL= docker compose exec -T coordinator python /tmp/e2e_downloads.py; status=$$?; MSYS_NO_PATHCONV=1 TARGET_BASE_URL= docker compose exec -T coordinator rm -f /tmp/e2e_downloads.py; exit $$status
+
 down: ## Остановить стенд (данные БД сохраняются)
-	docker compose --profile observability --profile ssh-hosts down
+	docker compose --profile observability --profile ssh-hosts --profile storage down
 
 logs: ## Логи сервисов (Ctrl+C — выйти)
 	docker compose logs -f --tail=100

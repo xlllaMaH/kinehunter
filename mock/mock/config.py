@@ -14,6 +14,9 @@ class Settings(BaseSettings):
     found_ratio: float = Field(default=0.05, ge=0, le=1)
     min_size: int = Field(default=64 * 1024, gt=0)
     max_size: int = Field(default=2 * 1024 * 1024, gt=0)
+    # Доля найденных видео, которые отдаются настоящим mp4-роликом (его можно играть в браузере).
+    # По умолчанию 0: файл это случайные байты; стенд включает долю для страницы «Загрузки».
+    real_clip_ratio: float = Field(default=0.0, ge=0, le=1)
     # HLS: размер сегмента в байтах и длительность, которую заявляет плейлист
     segment_bytes: int = Field(default=256 * 1024, gt=0)
     segment_seconds: float = Field(default=4.0, gt=0)

@@ -286,6 +286,7 @@ async def run_deploy(
                     else ""
                 ),
                 settings=env_settings,
+                s3=settings.agent_s3,
             )
             name = server.name
         artifact = load_artifact(settings.agent_dist_dir)

@@ -656,7 +656,7 @@
           "jobs"
         ],
         "summary": "Delete Job",
-        "description": "Удаляет неактивное задание со всеми его записями (только admin). Идущее, на паузе и\nостанавливающееся нельзя: сначала остановите. Файлы на томах агентов остаются.",
+        "description": "Удаляет неактивное задание со всеми его записями (только admin). Идущее, на паузе и\nостанавливающееся нельзя: сначала остановите.\n\nБез `purge_videos` скачанные видео остаются в «Загрузках» (каталог от заданий не зависит).\nС `purge_videos=true` сначала удаляются видео задания из хранилища (число в заголовке\n`X-Videos-Deleted`), и только потом само задание: если хранилище не ответило, не удаляется\nничего. Копии на агентах стираются самими агентами после заливки (`DELETE_LOCAL_AFTER_UPLOAD`).",
         "operationId": "delete_job_api_jobs__job_id__delete",
         "parameters": [
           {
@@ -667,6 +667,18 @@
               "type": "integer",
               "title": "Job Id"
             }
+          },
+          {
+            "name": "purge_videos",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "description": "удалить и видео задания из хранилища и каталога",
+              "default": false,
+              "title": "Purge Videos"
+            },
+            "description": "удалить и видео задания из хранилища и каталога"
           },
           {
             "name": "access_token",
@@ -1516,6 +1528,277 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/JobDetail"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/media": {
+      "get": {
+        "tags": [
+          "media"
+        ],
+        "summary": "List Media",
+        "description": "Скачанные видео: поиск по части названия (без учёта регистра) или по точному id.",
+        "operationId": "list_media_api_media_get",
+        "parameters": [
+          {
+            "name": "q",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 200
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "название или id",
+              "title": "Q"
+            },
+            "description": "название или id"
+          },
+          {
+            "name": "available",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "description": "только доступные для просмотра",
+              "default": true,
+              "title": "Available"
+            },
+            "description": "только доступные для просмотра"
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 100,
+              "minimum": 1,
+              "default": 24,
+              "title": "Limit"
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "default": 0,
+              "title": "Offset"
+            }
+          },
+          {
+            "name": "access_token",
+            "in": "cookie",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Access Token"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MediaPage"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/media/{external_id}": {
+      "get": {
+        "tags": [
+          "media"
+        ],
+        "summary": "Get Media",
+        "operationId": "get_media_api_media__external_id__get",
+        "parameters": [
+          {
+            "name": "external_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "External Id"
+            }
+          },
+          {
+            "name": "access_token",
+            "in": "cookie",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Access Token"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MediaOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "media"
+        ],
+        "summary": "Delete Media",
+        "description": "Удаляет видео насовсем: объекты в хранилище (видео, метаданные, превью), запись каталога и\nзаписи файлов. Необратимо. Если хранилище не отвечает, ничего не удаляется (502), повторить\nможно позже. Видео, лежащее только на агенте, удалять нечего (404): оно не в каталоге.",
+        "operationId": "delete_media_api_media__external_id__delete",
+        "parameters": [
+          {
+            "name": "external_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "External Id"
+            }
+          },
+          {
+            "name": "access_token",
+            "in": "cookie",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Access Token"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/media/{external_id}/play": {
+      "get": {
+        "tags": [
+          "media"
+        ],
+        "summary": "Play Media",
+        "description": "Временная ссылка на видео (час по умолчанию). Запрос пишется в аудит (`media.play`).",
+        "operationId": "play_media_api_media__external_id__play_get",
+        "parameters": [
+          {
+            "name": "external_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "External Id"
+            }
+          },
+          {
+            "name": "access_token",
+            "in": "cookie",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Access Token"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MediaPlayOut"
                 }
               }
             }
@@ -2779,6 +3062,75 @@
         }
       }
     },
+    "/api/workers/{worker_id}/uploads/done": {
+      "post": {
+        "tags": [
+          "workers"
+        ],
+        "summary": "Finish Upload",
+        "description": "Агент залил видео в S3: файлы с этим id и sha256 становятся доступны для просмотра.",
+        "operationId": "finish_upload_api_workers__worker_id__uploads_done_post",
+        "parameters": [
+          {
+            "name": "worker_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Worker Id"
+            }
+          },
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UploadDoneRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OkResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/workers/{worker_id}/downloads/done": {
       "post": {
         "tags": [
@@ -3717,6 +4069,18 @@
             ],
             "title": "File Url"
           },
+          "poster_url": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 2048
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Poster Url"
+          },
           "mime": {
             "anyOf": [
               {
@@ -4290,6 +4654,148 @@
         ],
         "title": "LoginRequest"
       },
+      "MediaOut": {
+        "properties": {
+          "external_id": {
+            "type": "integer",
+            "title": "External Id"
+          },
+          "title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title"
+          },
+          "size": {
+            "type": "integer",
+            "title": "Size"
+          },
+          "sha256": {
+            "type": "string",
+            "title": "Sha256"
+          },
+          "available": {
+            "type": "boolean",
+            "title": "Available"
+          },
+          "worker": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Worker"
+          },
+          "thumbnail_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Thumbnail Url"
+          },
+          "downloaded_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Downloaded At"
+          },
+          "uploaded_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Uploaded At"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "external_id",
+          "title",
+          "size",
+          "sha256",
+          "available",
+          "worker",
+          "thumbnail_url",
+          "downloaded_at",
+          "uploaded_at"
+        ],
+        "title": "MediaOut",
+        "description": "Скачанное видео для страницы «Загрузки»."
+      },
+      "MediaPage": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/MediaOut"
+            },
+            "type": "array",
+            "title": "Items"
+          },
+          "total": {
+            "type": "integer",
+            "title": "Total"
+          },
+          "limit": {
+            "type": "integer",
+            "title": "Limit"
+          },
+          "offset": {
+            "type": "integer",
+            "title": "Offset"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "items",
+          "total",
+          "limit",
+          "offset"
+        ],
+        "title": "MediaPage"
+      },
+      "MediaPlayOut": {
+        "properties": {
+          "url": {
+            "type": "string",
+            "title": "Url"
+          },
+          "mime": {
+            "type": "string",
+            "title": "Mime"
+          },
+          "expires_in": {
+            "type": "integer",
+            "title": "Expires In"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "url",
+          "mime",
+          "expires_in"
+        ],
+        "title": "MediaPlayOut",
+        "description": "Ссылка на просмотр: относительная (`/s3/...`), браузер берёт её от адреса страницы."
+      },
       "OkResponse": {
         "properties": {
           "ok": {
@@ -4407,6 +4913,18 @@
               }
             ],
             "title": "Title"
+          },
+          "poster_url": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 2048
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Poster Url"
           }
         },
         "additionalProperties": false,
@@ -5259,6 +5777,62 @@
           "fingerprint"
         ],
         "title": "TrustHostKeyRequest"
+      },
+      "UploadDoneRequest": {
+        "properties": {
+          "idempotency_key": {
+            "type": "string",
+            "maxLength": 64,
+            "minLength": 1,
+            "pattern": "^[A-Za-z0-9._:-]+$",
+            "title": "Idempotency Key"
+          },
+          "external_id": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "External Id"
+          },
+          "size": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Size"
+          },
+          "sha256": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Sha256"
+          },
+          "key": {
+            "type": "string",
+            "maxLength": 512,
+            "minLength": 1,
+            "title": "Key"
+          },
+          "thumb_key": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 512,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Thumb Key"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "idempotency_key",
+          "external_id",
+          "size",
+          "sha256",
+          "key"
+        ],
+        "title": "UploadDoneRequest",
+        "description": "Агент залил видео в S3 (11.05). Файл определяется id видео и sha256, как лежит на томе."
       },
       "UserOut": {
         "properties": {

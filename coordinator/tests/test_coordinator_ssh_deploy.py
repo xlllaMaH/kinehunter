@@ -266,3 +266,76 @@ def test_env_rejects_odd_names_urls_and_keys() -> None:
         params = {"enrollment_key": "abcdefgh1234"} | base | over
         with pytest.raises(unit.SettingsError):
             unit.render_env(unit.AgentEnv(**params))  # type: ignore[arg-type]
+
+
+# --- заливка в S3 у агентов на серверах (11.13) ---------------------------------------------
+
+S3 = unit.S3Env(
+    endpoint="https://proxy:8443/s3",
+    bucket="videos",
+    access_key="GKabcdef0123456789abcdef",
+    secret_key="0123456789abcdef0123456789abcdef",
+    sign_host="garage:3900",
+)
+BASE_ENV = {"name": "srv-1", "threads": 4, "coordinator_url": "https://h:8443"}
+
+
+def test_env_without_s3_has_no_s3_lines() -> None:
+    text = unit.render_env(unit.AgentEnv(enrollment_key="abcdefgh1234", **BASE_ENV))  # type: ignore[arg-type]
+    assert "S3_" not in text
+
+
+def test_env_with_s3_carries_endpoint_key_and_the_signed_host() -> None:
+    text = unit.render_env(unit.AgentEnv(enrollment_key="abcdefgh1234", s3=S3, **BASE_ENV))  # type: ignore[arg-type]
+    lines = dict(line.split("=", 1) for line in text.splitlines())
+    assert lines["S3_ENDPOINT"] == "https://proxy:8443/s3"
+    assert lines["S3_SIGN_HOST"] == "garage:3900"
+    assert lines["S3_ACCESS_KEY_ID"] == S3.access_key
+    assert lines["S3_SECRET"] == S3.secret_key
+    assert lines["S3_BUCKET"] == "videos"
+    assert lines["DELETE_LOCAL_AFTER_UPLOAD"] == "true"  # видео стирается с сервера после заливки
+
+
+def test_s3_secret_is_not_in_the_repr() -> None:
+    assert S3.secret_key not in repr(S3)
+
+
+@pytest.mark.parametrize(
+    "over",
+    [
+        {"endpoint": "https://h/s3\nX=1"},
+        {"bucket": "a b"},
+        {"access_key": "key\nS3_SECRET=x"},
+        {"secret_key": "short"},
+        {"secret_key": "has space in it 123456"},
+        {"sign_host": "garage:3900\nX=1"},
+    ],
+)
+def test_s3_values_with_odd_characters_are_refused(over: dict[str, str]) -> None:
+    bad = unit.S3Env(
+        **(
+            {
+                "endpoint": S3.endpoint,
+                "bucket": S3.bucket,
+                "access_key": S3.access_key,
+                "secret_key": S3.secret_key,
+                "sign_host": S3.sign_host,
+            }
+            | over
+        )
+    )
+    with pytest.raises(unit.SettingsError):
+        unit.render_env(unit.AgentEnv(enrollment_key="abcdefgh1234", s3=bad, **BASE_ENV))  # type: ignore[arg-type]
+
+
+def test_the_server_copy_can_be_kept() -> None:
+    kept = unit.S3Env(
+        endpoint=S3.endpoint,
+        bucket=S3.bucket,
+        access_key=S3.access_key,
+        secret_key=S3.secret_key,
+        sign_host=S3.sign_host,
+        delete_local=False,
+    )
+    text = unit.render_env(unit.AgentEnv(enrollment_key="abcdefgh1234", s3=kept, **BASE_ENV))  # type: ignore[arg-type]
+    assert "DELETE_LOCAL_AFTER_UPLOAD=false" in text

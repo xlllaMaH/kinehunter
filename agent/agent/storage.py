@@ -16,6 +16,7 @@ DIR_BUCKET = 1_000_000  # столько id в одном каталоге ве�
 VIDEO_NAME = "video.mp4"
 PART_NAME = "video.mp4.part"
 METADATA_NAME = "metadata.json"
+POSTER_NAME = "poster.jpg"  # постер сайта (картинка любого из JPEG/PNG/WebP), 11.16
 VIDEO_TRACK_NAME = "video.track.part"
 AUDIO_TRACK_NAME = "audio.track.part"
 
@@ -30,6 +31,7 @@ class ItemPaths:
     video: Path
     part: Path
     metadata: Path
+    poster: Path
     video_track: Path  # временная дорожка видео перед склейкой со звуком
     audio_track: Path
     relative_video: str  # путь для координатора: от корня хранилища, через `/`
@@ -48,6 +50,7 @@ def item_paths(root: Path, external_id: int) -> ItemPaths:
         video=directory / VIDEO_NAME,
         part=directory / PART_NAME,
         metadata=directory / METADATA_NAME,
+        poster=directory / POSTER_NAME,
         video_track=directory / VIDEO_TRACK_NAME,
         audio_track=directory / AUDIO_TRACK_NAME,
         relative_video=directory.joinpath(VIDEO_NAME).relative_to(base).as_posix(),

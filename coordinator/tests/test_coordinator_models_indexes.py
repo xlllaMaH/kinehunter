@@ -88,6 +88,7 @@ def test_every_set_null_foreign_key_is_backed_by_an_index_or_a_unique_constraint
     skipped = {
         ("downloads", "worker_id"),
         ("files", "worker_id"),
+        ("media", "worker_id"),
         ("range_chunks", "leased_by"),
         ("servers", "created_by"),
         ("servers", "worker_id"),

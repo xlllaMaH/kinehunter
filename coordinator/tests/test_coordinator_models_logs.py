@@ -19,8 +19,9 @@ def test_tables_are_registered() -> None:
     assert {"events", "audit_log"} <= set(Base.metadata.tables)
 
 
-def test_full_schema_has_fifteen_tables() -> None:
-    assert len(Base.metadata.sorted_tables) == 15
+def test_full_schema_has_sixteen_tables() -> None:
+    # 15 прежних и media (каталог видео, 11.17)
+    assert len(Base.metadata.sorted_tables) == 16
 
 
 def test_event_columns() -> None:

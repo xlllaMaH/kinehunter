@@ -27,6 +27,15 @@ x-agent-env: &agent-env
   MIN_FREE_SPACE_MB: ${MIN_FREE_SPACE_MB:-100}
   # Сколько места (МБ) агент считает своим под файлы; 0 = без лимита (весь диск тома)
   STORAGE_LIMIT_MB: ${STORAGE_LIMIT_MB:-0}
+  # Заливка готовых видео в S3 (этап 11). Включается, только если задан адрес: `make up-storage`
+  # ставит AGENT_S3_ENDPOINT. Без профиля storage адрес пуст и агенты Garage не ищут.
+  S3_ENDPOINT: ${AGENT_S3_ENDPOINT:-}
+  S3_BUCKET: ${S3_BUCKET:-videos}
+  S3_ACCESS_KEY_ID: ${S3_AGENT_KEY_ID:-}
+  S3_SECRET: ${S3_AGENT_SECRET:-}
+  # Удалять видео с тома агента после проверенной заливки (по умолчанию да: единственная копия
+  # остаётся в хранилище; `false` оставляет и локальную). Без заливки (нет S3_ENDPOINT) не действует
+  DELETE_LOCAL_AFTER_UPLOAD: ${DELETE_LOCAL_AFTER_UPLOAD:-true}
 
 services:
   postgres:
@@ -93,6 +102,17 @@ services:
       # сертификату верит (тот же самоподписанный, что у proxy)
       AGENT_COORDINATOR_URL: ${AGENT_COORDINATOR_URL:-https://proxy:8443}
       COOKIE_SECURE: ${COOKIE_SECURE:-true}
+      # Хранилище видео (профиль storage): координатор только подписывает ссылки на просмотр читающим
+      # ключом. Без ключей просмотр выключен.
+      S3_ENDPOINT: ${S3_ENDPOINT:-http://garage:3900}
+      S3_BUCKET: ${S3_BUCKET:-videos}
+      S3_READ_KEY_ID: ${S3_READ_KEY_ID:-}
+      S3_READ_SECRET: ${S3_READ_SECRET:-}
+      # Агентам на серверах (деплой по SSH) передаётся агентский ключ и адрес /s3 на nginx; только
+      # при `make up-storage` (он ставит AGENT_S3_ENDPOINT), иначе заливка у них выключена
+      S3_AGENT_UPLOADS: ${AGENT_S3_ENDPOINT:+true}
+      S3_AGENT_KEY_ID: ${S3_AGENT_KEY_ID:-}
+      S3_AGENT_SECRET: ${S3_AGENT_SECRET:-}
       # Агенту с меньшим свободным местом блоки не выдаются. На учебном стенде у worker-03 всего
       # 500 МБ (tmpfs), поэтому порог 100 МБ; для настоящего сайта в .env ставь около 5000.
       MIN_FREE_SPACE_MB: ${MIN_FREE_SPACE_MB:-100}
@@ -158,6 +178,9 @@ services:
       MOCK_FOUND_RATIO: ${MOCK_FOUND_RATIO:-0.05}
       MOCK_MIN_SIZE: ${MOCK_MIN_SIZE:-65536}
       MOCK_MAX_SIZE: ${MOCK_MAX_SIZE:-2097152}
+      # Доля найденных видео с настоящим mp4-роликом (11.03). 0: случайные байты (для e2e2 нужны
+      # большие файлы), `make up-storage` включает 0.5, чтобы видео на странице «Загрузки» играли
+      MOCK_REAL_CLIP_RATIO: ${MOCK_REAL_CLIP_RATIO:-0}
     ports:
       - "${MOCK_PORT:-8001}:8001"
     healthcheck:
@@ -422,6 +445,56 @@ services:
       - /sys/fs/cgroup:/sys/fs/cgroup:rw
       - host-03-agent:/var/lib/vd-agent
 
+  # ---- Хранилище видео (этап 11, страница «Загрузки»). Профиль storage: обычный `make up` и тесты
+  # его не поднимают. Запуск: `make up-storage`. Порты только внутри сети compose; браузер ходит за
+  # видео через nginx (`/s3/`, 11.02) по presigned URL.
+
+  # Garage (11.01): S3-хранилище (MinIO CE в архиве, официального образа нет). Образ закреплён по
+  # digest (v2.5.0, AGPL-3.0), внутри один бинарник без shell, поэтому healthcheck это сам бинарник.
+  # Раскладку узла, бакет и ключи создаёт garage-init через админ-API.
+  garage:
+    image: dxflrs/garage:v2.5.0@sha256:677e5b758e4425a325b811c425c026bf35a4bf42f7ddbaa773de3f4fd779a5a5
+    profiles: [storage]
+    environment:
+      GARAGE_RPC_SECRET: ${GARAGE_RPC_SECRET:-}
+      GARAGE_ADMIN_TOKEN: ${GARAGE_ADMIN_TOKEN:-}
+    mem_limit: 512m
+    expose:
+      - "3900"  # S3
+      - "3903"  # админ-API
+    volumes:
+      - ./deploy/garage/garage.toml:/etc/garage.toml:ro
+      - garage-data:/var/lib/garage
+    healthcheck:
+      test: ["CMD", "/garage", "-c", "/etc/garage.toml", "status"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+
+  # Одноразовая настройка Garage (11.01): раскладка узла, бакет `videos` с квотой, два ключа
+  # (агентам чтение и запись, координатору только чтение). Идемпотентна, можно запускать повторно.
+  garage-init:
+    build:
+      context: .
+      dockerfile: coordinator/Dockerfile
+    profiles: [storage]
+    command: ["python", "/init/init.py"]
+    environment:
+      GARAGE_ADMIN_URL: http://garage:3903
+      GARAGE_ADMIN_TOKEN: ${GARAGE_ADMIN_TOKEN:-}
+      S3_BUCKET: ${S3_BUCKET:-videos}
+      S3_BUCKET_MAX_GB: ${S3_BUCKET_MAX_GB:-50}
+      S3_AGENT_KEY_ID: ${S3_AGENT_KEY_ID:-}
+      S3_AGENT_SECRET: ${S3_AGENT_SECRET:-}
+      S3_READ_KEY_ID: ${S3_READ_KEY_ID:-}
+      S3_READ_SECRET: ${S3_READ_SECRET:-}
+    depends_on:
+      garage:
+        condition: service_healthy
+    volumes:
+      - ./deploy/garage/init.py:/init/init.py:ro
+    restart: "no"
+
 secrets:
   # публичный ключ пользователя deploy на демо-хостах (создаётся `make ssh-keys`)
   ssh_authorized_keys:
@@ -435,6 +508,7 @@ volumes:
   loki-data:
   alloy-data:
   grafana-data:
+  garage-data:
   host-01-agent:
   host-02-agent:
   host-03-agent:

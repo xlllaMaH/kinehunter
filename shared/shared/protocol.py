@@ -191,6 +191,7 @@ class ItemResult(ProtocolModel):
     title: Annotated[CleanLine, Field(max_length=2000)] | None = None
     page_url: Annotated[CleanLine, Field(max_length=2048)] | None = None
     file_url: Annotated[CleanLine, Field(max_length=2048)] | None = None
+    poster_url: Annotated[CleanLine, Field(max_length=2048)] | None = None
     mime: Annotated[CleanLine, Field(max_length=100)] | None = None
     size: Annotated[int, Field(ge=0)] | None = None
     error: Annotated[CleanText, Field(max_length=2000)] | None = None
@@ -238,6 +239,7 @@ class QueuedDownload(ProtocolModel):
     external_id: Annotated[int, Field(ge=0)]
     manifest_url: Annotated[CleanLine, Field(max_length=2048)]  # откуда качать (из метаданных)
     title: Annotated[CleanLine, Field(max_length=2000)] | None = None
+    poster_url: Annotated[CleanLine, Field(max_length=2048)] | None = None
 
 
 class QueuedDownloadsResponse(ProtocolModel):
@@ -249,6 +251,17 @@ class DownloadDoneRequest(AgentRequest):
     path: Annotated[CleanLine, Field(min_length=1, max_length=4096)]
     size: Annotated[int, Field(ge=0)]
     sha256: Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
+
+
+class UploadDoneRequest(AgentRequest):
+    """Агент залил видео в S3 (11.05). Файл определяется id видео и sha256, как лежит на томе."""
+
+    external_id: Annotated[int, Field(ge=0)]
+    size: Annotated[int, Field(ge=0)]
+    sha256: Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
+    key: Annotated[CleanLine, Field(min_length=1, max_length=512)]
+    # Ключ превью (кадр JPEG рядом с видео); None: превью нет (нет ffmpeg или не снялось)
+    thumb_key: Annotated[CleanLine, Field(min_length=1, max_length=512)] | None = None
 
 
 # --- complete / fail ------------------------------------------------------------------------
@@ -288,6 +301,7 @@ __all__ = [
     "RegisterRequest",
     "RegisterResponse",
     "ResourceSnapshot",
+    "UploadDoneRequest",
     "clean_line",
     "clean_text",
 ]

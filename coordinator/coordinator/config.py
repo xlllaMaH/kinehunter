@@ -3,12 +3,15 @@
 from functools import lru_cache
 from pathlib import Path
 from typing import Self
+from urllib.parse import urlsplit
 
 from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from shared.config import HARD_MAX_RPS
+from shared.s3 import S3Config
 
 from coordinator.credentials import validate_key
+from coordinator.ssh.unit import S3Env
 
 
 class Settings(BaseSettings):
@@ -60,6 +63,23 @@ class Settings(BaseSettings):
     agent_dist_dir: Path = Path("/app/agent-dist")
     # Сколько ждать, пока развёрнутый агент зарегистрируется и пришлёт heartbeat
     deploy_register_timeout_s: float = Field(default=90.0, gt=0)
+    # Хранилище видео (этап 11). Координатор только подписывает ссылки на чтение,
+    # в хранилище не ходит, поэтому ему нужен читающий ключ. Без endpoint или ключа просмотр
+    # выключен (503).
+    s3_endpoint: str = ""
+    s3_bucket: str = "videos"
+    s3_region: str = "garage"
+    s3_read_key_id: str = ""
+    s3_read_secret: SecretStr | None = None
+    # Сколько живёт ссылка на просмотр
+    s3_presign_ttl_s: int = Field(default=3600, ge=60, le=86400)
+    # Заливка у агентов, развёрнутых по SSH (11.13): им передаётся агентский ключ, а ходят они через
+    # nginx (`{AGENT_COORDINATOR_URL}/s3`). Включается флагом: без него (стенд без Garage) агенты на
+    # серверах заливать не пытаются.
+    s3_agent_uploads: bool = False
+    s3_agent_key_id: str = ""
+    s3_agent_secret: SecretStr | None = None
+
     # Логи: уровень и включение JSON-логов (в тестах выключено, чтобы не трогать их перехват)
     log_level: str = "INFO"
     configure_logs: bool = True
@@ -99,11 +119,62 @@ class Settings(BaseSettings):
     metrics_interval_s: float = Field(default=30.0, gt=0)
     metrics_retention_days: int = Field(default=7, ge=1)
 
-    @field_validator("credentials_key", mode="before")
+    @field_validator("s3_agent_uploads", mode="before")
+    @classmethod
+    def _empty_flag_is_off(cls, value: object) -> object:
+        # compose подставляет пустую строку, когда AGENT_S3_ENDPOINT не задан (стенд без хранилища)
+        return False if isinstance(value, str) and not value.strip() else value
+
+    @field_validator("credentials_key", "s3_read_secret", "s3_agent_secret", mode="before")
     @classmethod
     def _empty_key_is_unset(cls, value: object) -> object:
         # пустая строка из compose или .env.example значит «ключа нет», а не «ключ пустой»
         return None if isinstance(value, str) and not value.strip() else value
+
+    @property
+    def s3(self) -> S3Config | None:
+        """Настройки подписи ссылок; None, пока хранилище не настроено."""
+        if not (self.s3_endpoint and self.s3_read_key_id and self.s3_read_secret):
+            return None
+        return S3Config(
+            endpoint=self.s3_endpoint,
+            bucket=self.s3_bucket,
+            access_key=self.s3_read_key_id,
+            secret_key=self.s3_read_secret.get_secret_value(),
+            region=self.s3_region,
+        )
+
+    @property
+    def s3_admin(self) -> S3Config | None:
+        """Доступ на запись для удаления видео (11.18): внутренний адрес и агентский ключ."""
+        if not (self.s3_endpoint and self.s3_agent_key_id and self.s3_agent_secret):
+            return None
+        return S3Config(
+            endpoint=self.s3_endpoint,
+            bucket=self.s3_bucket,
+            access_key=self.s3_agent_key_id,
+            secret_key=self.s3_agent_secret.get_secret_value(),
+            region=self.s3_region,
+        )
+
+    @property
+    def agent_s3(self) -> S3Env | None:
+        """Настройки заливки для агента на сервере; None, если выключено или не хватает данных."""
+        if not (
+            self.s3_agent_uploads
+            and self.s3_endpoint
+            and self.s3_agent_key_id
+            and self.s3_agent_secret
+        ):
+            return None
+        return S3Env(
+            endpoint=self.agent_coordinator_url.rstrip("/") + "/s3",
+            bucket=self.s3_bucket,
+            access_key=self.s3_agent_key_id,
+            secret_key=self.s3_agent_secret.get_secret_value(),
+            region=self.s3_region,
+            sign_host=urlsplit(self.s3_endpoint).netloc,
+        )
 
     @property
     def min_free_bytes(self) -> int:

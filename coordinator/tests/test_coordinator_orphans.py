@@ -32,6 +32,7 @@ async def make_item(
     status: str,
     *,
     file_url: str | None = "auto",
+    poster_url: str | None = None,
     age_s: int = 0,
 ) -> int:
     item_id = int(
@@ -48,10 +49,10 @@ async def make_item(
     url = URL.format(external_id) if file_url == "auto" else file_url
     await session.execute(
         text(
-            "INSERT INTO media_metadata (item_id, title, page_url, file_url) "
-            "VALUES (:i, :t, 'http://p', :f)"
+            "INSERT INTO media_metadata (item_id, title, page_url, file_url, poster_url) "
+            "VALUES (:i, :t, 'http://p', :f, :p)"
         ),
-        {"i": item_id, "t": f"title {external_id}", "f": url},
+        {"i": item_id, "t": f"title {external_id}", "f": url, "p": poster_url},
     )
     return item_id
 
@@ -84,6 +85,18 @@ async def test_a_queued_item_is_an_orphan_at_once_with_its_url_and_title(
     job = await make_job(session)
     item = await make_item(session, job, 42, "download_queued")
     assert await pick(session) == [Orphan(item, 42, URL.format(42), "title 42")]
+
+
+async def test_an_orphan_carries_the_poster_address_for_the_agent_that_picks_it_up(
+    session: AsyncSession,
+) -> None:
+    job = await make_job(session)
+    item = await make_item(
+        session, job, 43, "download_queued", poster_url="http://mock:8001/posters/x/poster.jpg"
+    )
+    [orphan] = await pick(session)
+    assert orphan.item_id == item
+    assert orphan.poster_url == "http://mock:8001/posters/x/poster.jpg"
 
 
 async def test_a_found_item_becomes_an_orphan_only_after_it_has_been_waiting_long(
@@ -287,9 +300,24 @@ async def test_the_endpoint_hands_an_orphan_to_an_idle_agent(api: Api) -> None:
                 "external_id": 77,
                 "manifest_url": "http://mock:8001/77/master.m3u8",
                 "title": "Lost one",
+                "poster_url": None,
             }
         ]
     }
+
+
+async def test_the_endpoint_passes_the_poster_address_to_the_agent(api: Api) -> None:
+    await sql(api, "DELETE FROM jobs")
+    worker_id, headers = await register(api, "q-poster")
+    item = await orphan_item(api)
+    await sql(
+        api,
+        "UPDATE media_metadata SET poster_url = 'http://mock:8001/posters/u/poster.jpg' "
+        "WHERE item_id = :i",
+        i=item,
+    )
+    body = (await ask(api, worker_id, headers)).json()
+    assert body["items"][0]["poster_url"] == "http://mock:8001/posters/u/poster.jpg"
 
 
 async def test_the_endpoint_gives_nothing_to_a_disabled_or_a_full_agent(api: Api) -> None:
