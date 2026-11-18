@@ -22,6 +22,7 @@ export const NAV_GROUPS: NavGroup[] = [
       { path: "/jobs", label: "Задания", icon: "jobs" },
       { path: "/workers", label: "Агенты", icon: "agents" },
       { path: "/servers", label: "Серверы", icon: "servers", adminOnly: true },
+      { path: "/terminal", label: "Терминал", icon: "terminal", adminOnly: true },
     ],
   },
   {

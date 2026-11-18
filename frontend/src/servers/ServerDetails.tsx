@@ -1,5 +1,6 @@
 import { Alert, Badge, Button, Code, Group, List, Stack, Text, TextInput } from "@mantine/core";
 import { useEffect, useRef, useState } from "react";
+import { Link } from "react-router-dom";
 
 import { formatAgo } from "../format";
 import { SERVER_STATUS, view } from "../labels";
@@ -129,6 +130,11 @@ export function ServerDetails({ server, onCheck, onFingerprint, onDeploy, onClos
         ) : (
           <Button size="compact-md" variant="default" onClick={onCheck} disabled={deploying}>
             Проверить
+          </Button>
+        )}
+        {server.host_key_confirmed && !server.pending_fingerprint && (
+          <Button component={Link} to={`/terminal?server=${server.id}`} size="compact-md" variant="default">
+            Терминал
           </Button>
         )}
         {server.host_key_confirmed && !server.pending_fingerprint && (
