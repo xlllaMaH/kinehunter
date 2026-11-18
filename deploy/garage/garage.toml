@@ -1,0 +1,16 @@
+# Garage (11.01): один узел, без репликации. Секреты (rpc_secret, admin_token) берутся из окружения
+# контейнера: GARAGE_RPC_SECRET и GARAGE_ADMIN_TOKEN, в файл их не пишем.
+metadata_dir = "/var/lib/garage/meta"
+data_dir = "/var/lib/garage/data"
+db_engine = "lmdb"
+replication_factor = 1
+
+# Раскладка узла и обмен между узлами нам не нужны, порт слушаем только внутри контейнера
+rpc_bind_addr = "127.0.0.1:3901"
+
+[s3_api]
+s3_region = "garage"
+api_bind_addr = "0.0.0.0:3900"
+
+[admin]
+api_bind_addr = "0.0.0.0:3903"

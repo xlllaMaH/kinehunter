@@ -422,6 +422,56 @@ services:
       - /sys/fs/cgroup:/sys/fs/cgroup:rw
       - host-03-agent:/var/lib/vd-agent
 
+  # ---- Хранилище видео (этап 11, страница «Загрузки»). Профиль storage: обычный `make up` и тесты
+  # его не поднимают. Запуск: `make up-storage`. Порты только внутри сети compose; браузер ходит за
+  # видео через nginx (`/s3/`, 11.02) по presigned URL.
+
+  # Garage (11.01): S3-хранилище (MinIO CE в архиве, официального образа нет). Образ закреплён по
+  # digest (v2.5.0, AGPL-3.0), внутри один бинарник без shell, поэтому healthcheck это сам бинарник.
+  # Раскладку узла, бакет и ключи создаёт garage-init через админ-API.
+  garage:
+    image: dxflrs/garage:v2.5.0@sha256:677e5b758e4425a325b811c425c026bf35a4bf42f7ddbaa773de3f4fd779a5a5
+    profiles: [storage]
+    environment:
+      GARAGE_RPC_SECRET: ${GARAGE_RPC_SECRET:-}
+      GARAGE_ADMIN_TOKEN: ${GARAGE_ADMIN_TOKEN:-}
+    mem_limit: 512m
+    expose:
+      - "3900"  # S3
+      - "3903"  # админ-API
+    volumes:
+      - ./deploy/garage/garage.toml:/etc/garage.toml:ro
+      - garage-data:/var/lib/garage
+    healthcheck:
+      test: ["CMD", "/garage", "-c", "/etc/garage.toml", "status"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+
+  # Одноразовая настройка Garage (11.01): раскладка узла, бакет `videos` с квотой, два ключа
+  # (агентам чтение и запись, координатору только чтение). Идемпотентна, можно запускать повторно.
+  garage-init:
+    build:
+      context: .
+      dockerfile: coordinator/Dockerfile
+    profiles: [storage]
+    command: ["python", "/init/init.py"]
+    environment:
+      GARAGE_ADMIN_URL: http://garage:3903
+      GARAGE_ADMIN_TOKEN: ${GARAGE_ADMIN_TOKEN:-}
+      S3_BUCKET: ${S3_BUCKET:-videos}
+      S3_BUCKET_MAX_GB: ${S3_BUCKET_MAX_GB:-50}
+      S3_AGENT_KEY_ID: ${S3_AGENT_KEY_ID:-}
+      S3_AGENT_SECRET: ${S3_AGENT_SECRET:-}
+      S3_READ_KEY_ID: ${S3_READ_KEY_ID:-}
+      S3_READ_SECRET: ${S3_READ_SECRET:-}
+    depends_on:
+      garage:
+        condition: service_healthy
+    volumes:
+      - ./deploy/garage/init.py:/init/init.py:ro
+    restart: "no"
+
 secrets:
   # публичный ключ пользователя deploy на демо-хостах (создаётся `make ssh-keys`)
   ssh_authorized_keys:
@@ -435,6 +485,7 @@ volumes:
   loki-data:
   alloy-data:
   grafana-data:
+  garage-data:
   host-01-agent:
   host-02-agent:
   host-03-agent:
