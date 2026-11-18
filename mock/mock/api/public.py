@@ -15,6 +15,7 @@ from mock.api.pages import render_page
 from mock.config import Settings, get_settings
 from mock.domain.byte_range import UNSATISFIABLE, parse_byte_range
 from mock.domain.catalog import Entry, Outcome, resolve
+from mock.domain.clips import poster_for
 from mock.domain.content import iter_content
 from mock.domain.hls import (
     PLAYLIST_MIME,
@@ -95,6 +96,23 @@ def _hls_entry(key: str, settings: Settings) -> Entry | Response:
     if entry is None:
         return PlainTextResponse("not found", status_code=404)
     return _file_error_response(entry) or entry
+
+
+@router.get("/posters/{key}/poster.jpg")
+async def poster(key: str, settings: SettingsDep) -> Response:
+    """Постер видео, как у настоящего сайта (`twitter:image` страницы). Есть у каждой страницы,
+    которая существует (в том числе без ссылки на скачивание); у остальных ответ как у страницы."""
+    entry = _entry_by_key(key, settings)
+    if entry is None:
+        return PlainTextResponse("not found", status_code=404)
+    if entry.outcome not in (Outcome.FOUND, Outcome.NO_DOWNLOAD):
+        return _error_response(entry) or PlainTextResponse("not found", status_code=404)
+    image = poster_for(entry.video_id, entry.clip)
+    if image is None:
+        return PlainTextResponse("not found", status_code=404)
+    return Response(
+        image, media_type="image/jpeg", headers={"Cache-Control": "public, max-age=3600"}
+    )
 
 
 @router.get("/{key}/master.m3u8")
