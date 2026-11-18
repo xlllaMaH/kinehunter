@@ -27,12 +27,14 @@ function setup(
   roles: string[] = ["viewer"],
   rows = [video(5), video(9, { title: null, available: false, uploaded_at: null, worker: null, thumbnail_url: null })],
   playResponse: () => Response = () => json({ url: "/s3/videos/5/video.mp4?X-Amz-Signature=abc", mime: "video/mp4", expires_in: 3600 }),
+  deleteResponse: () => Response = () => new Response(null, { status: 204 }),
 ) {
   return mockFetch(async (req) => {
     const p = path(req);
     if (p === "/api/auth/me") return json(user(roles));
     if (p === "/api/media") return json({ items: rows, total: 51, limit: 24, offset: 0 });
     if (/^\/api\/media\/\d+\/play$/.test(p)) return playResponse();
+    if (/^\/api\/media\/\d+$/.test(p) && req.method === "DELETE") return deleteResponse();
     return json({}, 404);
   });
 }
@@ -175,5 +177,51 @@ describe("страница «Загрузки»", () => {
     await userEvent.setup().click(screen.getByRole("button", { name: "Смотреть: Урок 5" }));
     expect(await screen.findByTestId("player")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Смотреть: Видео 9" })).not.toBeInTheDocument();
+  });
+
+  const deleteCalls = (m: ReturnType<typeof mockFetch>) => calls(m).filter((r) => r.method === "DELETE");
+
+  it("operator видит «Удалить», подтверждает, и уходит DELETE видео с CSRF", async () => {
+    const fetchMock = setup(["operator"]);
+    renderWithProviders(<App />, "/downloads");
+    await screen.findByText("Урок 5");
+    const ui = userEvent.setup();
+    await ui.click(screen.getByRole("button", { name: "Удалить: Урок 5" }));
+    const dialog = await screen.findByRole("dialog");
+    expect(dialog).toHaveTextContent("безвозвратно");
+    expect(deleteCalls(fetchMock)).toHaveLength(0); // до подтверждения ничего не уходит
+    await ui.click(within(dialog).getByRole("button", { name: "Удалить видео" }));
+    await waitFor(() => expect(deleteCalls(fetchMock)).toHaveLength(1));
+    expect(path(deleteCalls(fetchMock)[0]!)).toBe("/api/media/5");
+    expect(deleteCalls(fetchMock)[0]!.headers.get("X-CSRF-Token")).toBe("csrf-abc");
+    expect(await screen.findByText("Видео удалено")).toBeInTheDocument();
+  });
+
+  it("viewer кнопки «Удалить» не видит", async () => {
+    setup(["viewer"]);
+    renderWithProviders(<App />, "/downloads");
+    await screen.findByText("Урок 5");
+    expect(screen.queryByRole("button", { name: /^Удалить/ })).not.toBeInTheDocument();
+  });
+
+  it("у видео, которое лежит только на агенте, удалять нечего", async () => {
+    setup(["admin"]);
+    renderWithProviders(<App />, "/downloads");
+    await screen.findByText("Урок 5");
+    expect(screen.queryByRole("button", { name: "Удалить: Видео 9" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Удалить: Урок 5" })).toBeInTheDocument();
+  });
+
+  it("отмена не удаляет, ошибка хранилища показывается понятно", async () => {
+    const fetchMock = setup(["admin"], undefined, undefined, () => json({ code: "storage_error", detail: "x" }, 502));
+    renderWithProviders(<App />, "/downloads");
+    await screen.findByText("Урок 5");
+    const ui = userEvent.setup();
+    await ui.click(screen.getByRole("button", { name: "Удалить: Урок 5" }));
+    await ui.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Отмена" }));
+    expect(deleteCalls(fetchMock)).toHaveLength(0);
+    await ui.click(screen.getByRole("button", { name: "Удалить: Урок 5" }));
+    await ui.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Удалить видео" }));
+    expect(await screen.findByText(/ничего не удалено/)).toBeInTheDocument();
   });
 });

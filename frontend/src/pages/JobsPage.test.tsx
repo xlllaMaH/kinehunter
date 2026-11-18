@@ -113,10 +113,56 @@ describe("удаление задания", () => {
     const dialog = await screen.findByRole("dialog");
     expect(dialog).toHaveTextContent("Прогон 0–999");
     expect(delCalls(fetchMock)).toHaveLength(0); // до подтверждения ничего не уходит
-    await ui.click(within(dialog).getByRole("button", { name: "Удалить" }));
+    await ui.click(within(dialog).getByRole("button", { name: "Удалить задание" }));
     await waitFor(() => expect(delCalls(fetchMock)).toHaveLength(1));
     expect(path(delCalls(fetchMock)[0]!)).toBe("/api/jobs/7");
     expect(delCalls(fetchMock)[0]!.headers.get("X-CSRF-Token")).toBe("csrf-abc");
+    // обычное удаление не просит убрать видео
+    expect(new URL(delCalls(fetchMock)[0]!.url).searchParams.has("purge_videos")).toBe(false);
+  });
+
+  it("«Удалить вместе с видео» шлёт purge_videos=true и сообщает, сколько видео удалено", async () => {
+    const fetchMock = mockFetch(async (req) => {
+      const p = path(req);
+      if (p === "/api/auth/me") return json(user(["admin"]));
+      if (p === "/api/workers") return json(WORKERS);
+      if (p === "/api/jobs" && req.method === "GET") {
+        return json({ items: [job({ status: "stopped" })], total: 1, limit: 20, offset: 0 });
+      }
+      if (p === "/api/jobs/7" && req.method === "DELETE") {
+        return new Response(null, { status: 204, headers: { "X-Videos-Deleted": "3" } });
+      }
+      return json(job());
+    });
+    renderWithProviders(<App />, "/jobs");
+    const ui = userEvent.setup();
+    await ui.click((await screen.findAllByRole("button", { name: "Удалить" }))[0]!);
+    const dialog = await screen.findByRole("dialog");
+    expect(dialog).toHaveTextContent("безвозвратно");
+    await ui.click(within(dialog).getByRole("button", { name: "Удалить вместе с видео" }));
+    await waitFor(() => expect(delCalls(fetchMock)).toHaveLength(1));
+    expect(new URL(delCalls(fetchMock)[0]!.url).searchParams.get("purge_videos")).toBe("true");
+    expect(await screen.findByText("Задание удалено вместе с видео: 3")).toBeInTheDocument();
+  });
+
+  it("если хранилище не ответило, показывает понятную ошибку и ничего не обещает", async () => {
+    mockFetch(async (req) => {
+      const p = path(req);
+      if (p === "/api/auth/me") return json(user(["admin"]));
+      if (p === "/api/workers") return json(WORKERS);
+      if (p === "/api/jobs" && req.method === "GET") {
+        return json({ items: [job({ status: "stopped" })], total: 1, limit: 20, offset: 0 });
+      }
+      if (p === "/api/jobs/7" && req.method === "DELETE") {
+        return json({ code: "storage_error", detail: "down" }, 502);
+      }
+      return json(job());
+    });
+    renderWithProviders(<App />, "/jobs");
+    const ui = userEvent.setup();
+    await ui.click((await screen.findAllByRole("button", { name: "Удалить" }))[0]!);
+    await ui.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Удалить вместе с видео" }));
+    expect(await screen.findByText(/ничего не удалено/)).toBeInTheDocument();
   });
 
   it("оператору кнопка «Удалить» не показывается", async () => {
@@ -138,7 +184,7 @@ describe("удаление задания", () => {
     renderWithProviders(<App />, "/jobs/7");
     const ui = userEvent.setup();
     await ui.click(await screen.findByRole("button", { name: "Удалить" }));
-    await ui.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Удалить" }));
+    await ui.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Удалить задание" }));
     expect(await screen.findByRole("heading", { name: "Задания" })).toBeInTheDocument();
   });
 });

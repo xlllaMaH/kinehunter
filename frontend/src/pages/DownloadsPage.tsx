@@ -17,7 +17,9 @@ import {
 import { useDebouncedValue } from "@mantine/hooks";
 import { useState } from "react";
 
+import { Can } from "../auth/Can";
 import { formatBytes, formatDateTime, formatInt } from "../format";
+import { DeleteVideoModal } from "../media/DeleteVideoModal";
 import { PlayerModal } from "../media/PlayerModal";
 import { EMPTY_MEDIA_FILTERS, MEDIA_PAGE_SIZE, useMedia } from "../media/queries";
 import type { MediaFilters, MediaOut } from "../media/queries";
@@ -59,7 +61,15 @@ function Preview({ video, title }: { video: MediaOut; title: string }) {
   );
 }
 
-function VideoCard({ video, onPlay }: { video: MediaOut; onPlay: (video: MediaOut) => void }) {
+function VideoCard({
+  video,
+  onPlay,
+  onDelete,
+}: {
+  video: MediaOut;
+  onPlay: (video: MediaOut) => void;
+  onDelete: (video: MediaOut) => void;
+}) {
   const title = video.title ?? `Видео ${video.external_id}`;
   return (
     <Card withBorder padding="md" data-video={video.external_id} opacity={video.available ? 1 : 0.65}>
@@ -96,22 +106,38 @@ function VideoCard({ video, onPlay }: { video: MediaOut; onPlay: (video: MediaOu
             {formatDateTime(video.uploaded_at ?? video.downloaded_at)}
           </Text>
         </Stack>
-        <Tooltip
-          label="Файл ещё не залит в хранилище: он лежит только на агенте"
-          disabled={video.available}
-          withArrow
-        >
-          {/* data-disabled вместо disabled: подсказка у отключённой кнопки иначе не показывается */}
-          <Button
-            size="xs"
-            variant={video.available ? "filled" : "default"}
-            data-disabled={video.available ? undefined : true}
-            onClick={video.available ? () => onPlay(video) : undefined}
-            aria-disabled={!video.available}
+        <Group gap="xs" wrap="nowrap">
+          <Tooltip
+            label="Файл ещё не залит в хранилище: он лежит только на агенте"
+            disabled={video.available}
+            withArrow
           >
-            Смотреть
-          </Button>
-        </Tooltip>
+            {/* data-disabled вместо disabled: подсказка у отключённой кнопки иначе не показывается */}
+            <Button
+              size="xs"
+              style={{ flex: 1 }}
+              variant={video.available ? "filled" : "default"}
+              data-disabled={video.available ? undefined : true}
+              onClick={video.available ? () => onPlay(video) : undefined}
+              aria-disabled={!video.available}
+            >
+              Смотреть
+            </Button>
+          </Tooltip>
+          {video.available && (
+            <Can min="operator">
+              <Button
+                size="xs"
+                variant="subtle"
+                color="red"
+                onClick={() => onDelete(video)}
+                aria-label={`Удалить: ${title}`}
+              >
+                Удалить
+              </Button>
+            </Can>
+          )}
+        </Group>
       </Stack>
     </Card>
   );
@@ -122,6 +148,7 @@ export function DownloadsPage() {
   const [filters, setFilters] = useState<MediaFilters>(EMPTY_MEDIA_FILTERS);
   const [page, setPage] = useState(0);
   const [playing, setPlaying] = useState<MediaOut | null>(null);
+  const [deleting, setDeleting] = useState<MediaOut | null>(null);
   // Поиск не шлёт запрос на каждую букву
   const [debouncedQuery] = useDebouncedValue(filters.query, 400);
   const { data, isLoading, error } = useMedia({ ...filters, query: debouncedQuery }, page);
@@ -166,7 +193,7 @@ export function DownloadsPage() {
       {data && data.items.length > 0 && (
         <SimpleGrid cols={{ base: 1, xs: 2, md: 3, xl: 4 }}>
           {data.items.map((video) => (
-            <VideoCard key={video.external_id} video={video} onPlay={setPlaying} />
+            <VideoCard key={video.external_id} video={video} onPlay={setPlaying} onDelete={setDeleting} />
           ))}
         </SimpleGrid>
       )}
@@ -174,6 +201,7 @@ export function DownloadsPage() {
         <Pagination total={pages} value={page + 1} onChange={(p) => setPage(p - 1)} />
       )}
       <PlayerModal video={playing} onClose={() => setPlaying(null)} />
+      <DeleteVideoModal video={deleting} onClose={() => setDeleting(null)} />
     </Stack>
   );
 }

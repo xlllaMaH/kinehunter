@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
-import { api, unwrap } from "../api/client";
+import { api, unwrap, unwrapResponse } from "../api/client";
 import { showError, showSuccess } from "../api/notify";
 import type { components } from "../api/schema";
 import { ACTION_DONE } from "./actions";
@@ -126,15 +126,24 @@ export function useJobWorkers(jobId: number) {
   return { assign, unassign };
 }
 
-/** Удаление неактивного задания (только admin). Файлы на агентах остаются. */
+/** Удаление неактивного задания (только admin). С `purgeVideos` удаляются и видео задания. */
 export function useDeleteJob() {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: (id: number) =>
-      unwrap(api.DELETE("/api/jobs/{job_id}", { params: { path: { job_id: id } } })),
-    onSuccess: () => {
-      showSuccess("Задание удалено");
+    mutationFn: async ({ id, purgeVideos }: { id: number; purgeVideos: boolean }) => {
+      const { response } = await unwrapResponse(
+        api.DELETE("/api/jobs/{job_id}", {
+          params: { path: { job_id: id }, query: purgeVideos ? { purge_videos: true } : {} },
+        }),
+      );
+      return { purgeVideos, videos: Number(response.headers.get("x-videos-deleted") ?? 0) };
+    },
+    onSuccess: ({ purgeVideos, videos }) => {
+      showSuccess(
+        purgeVideos ? `Задание удалено вместе с видео: ${videos}` : "Задание удалено, видео остались в «Загрузках»",
+      );
       void queryClient.invalidateQueries({ queryKey: jobKeys.all });
+      void queryClient.invalidateQueries({ queryKey: ["media"] });
     },
     onError: (error) => showError(error),
   });

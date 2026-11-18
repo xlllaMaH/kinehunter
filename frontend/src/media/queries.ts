@@ -1,6 +1,7 @@
-import { useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
 import { api, unwrap } from "../api/client";
+import { showError, showSuccess } from "../api/notify";
 import type { components } from "../api/schema";
 
 export type MediaOut = components["schemas"]["MediaOut"];
@@ -34,6 +35,22 @@ export function useMedia(filters: MediaFilters, page: number) {
     // Видео появляются, пока агенты качают и заливают: перечитываем раз в 10 с
     refetchInterval: 10_000,
     placeholderData: (previous) => previous,
+  });
+}
+
+/** Удаление видео насовсем (operator и выше): из хранилища и каталога. Необратимо. */
+export function useDeleteMedia() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (externalId: number) =>
+      unwrap(
+        api.DELETE("/api/media/{external_id}", { params: { path: { external_id: externalId } } }),
+      ),
+    onSuccess: () => {
+      showSuccess("Видео удалено");
+      void queryClient.invalidateQueries({ queryKey: ["media"] });
+    },
+    onError: (error) => showError(error),
   });
 }
 
