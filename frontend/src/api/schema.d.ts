@@ -163,7 +163,12 @@ export interface paths {
         /**
          * Delete Job
          * @description Удаляет неактивное задание со всеми его записями (только admin). Идущее, на паузе и
-         *     останавливающееся нельзя: сначала остановите. Файлы на томах агентов остаются.
+         *     останавливающееся нельзя: сначала остановите.
+         *
+         *     Без `purge_videos` скачанные видео остаются в «Загрузках» (каталог от заданий не зависит).
+         *     С `purge_videos=true` сначала удаляются видео задания из хранилища (число в заголовке
+         *     `X-Videos-Deleted`), и только потом само задание: если хранилище не ответило, не удаляется
+         *     ничего. Копии на агентах стираются самими агентами после заливки (`DELETE_LOCAL_AFTER_UPLOAD`).
          */
         delete: operations["delete_job_api_jobs__job_id__delete"];
         options?: never;
@@ -1979,7 +1984,10 @@ export interface operations {
     };
     delete_job_api_jobs__job_id__delete: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description удалить и видео задания из хранилища и каталога */
+                purge_videos?: boolean;
+            };
             header?: never;
             path: {
                 job_id: number;

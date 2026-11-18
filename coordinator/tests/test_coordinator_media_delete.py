@@ -195,3 +195,116 @@ async def test_delete_objects_reports_unreachable_storage() -> None:
 async def test_delete_objects_without_keys_does_nothing() -> None:
     cfg = S3Config("http://127.0.0.1:1", "videos", "GKagent", "agent-secret-0123456789")
     await delete_objects(cfg, [])
+
+
+# --- удаление задания вместе с видео (11.19) ------------------------------------------------
+
+
+async def stop_job(api: Api, job: int) -> None:
+    await sql(api, "UPDATE jobs SET status = 'stopped' WHERE id = :j", j=job)
+
+
+async def job_exists(api: Api, job: int) -> bool:
+    return bool(await sql(api, "SELECT 1 FROM jobs WHERE id = :j", j=job))
+
+
+async def test_purge_deletes_the_videos_of_the_job_and_then_the_job(
+    api: Api, storage: FakeStorage
+) -> None:
+    job, other = await make_job(api), await make_job(api)
+    await add_video(api, job, 9_990_001, "Purge one", thumb=True)
+    await add_video(api, job, 9_990_002, "Purge two")
+    await add_video(api, other, 9_990_003, "Other job video")
+    await stop_job(api, job)
+    response = await api.client.delete(f"/api/jobs/{job}", params={"purge_videos": "true"})
+    assert response.status_code == 204
+    assert response.headers["x-videos-deleted"] == "2"
+    assert not await job_exists(api, job)
+    assert sorted(storage.deleted) == sorted(
+        [
+            "/videos/9990001/video.mp4",
+            "/videos/9990001/metadata.json",
+            "/videos/9990001/thumb.jpg",
+            "/videos/9990002/video.mp4",
+            "/videos/9990002/metadata.json",
+        ]
+    )
+    assert await stored(api, 9_990_001) == (0, 0) and await stored(api, 9_990_002) == (0, 0)
+    # видео другого задания не тронуто
+    assert await stored(api, 9_990_003) == (1, 1)
+    assert (await search(api, q="Purge"))["total"] == 0
+    assert (await search(api, q="Other job video"))["total"] == 1
+
+
+async def test_a_plain_delete_keeps_videos_and_does_not_touch_the_storage(
+    api: Api, storage: FakeStorage
+) -> None:
+    job = await make_job(api)
+    await add_video(api, job, 9_990_004, "Plain delete")
+    await stop_job(api, job)
+    response = await api.client.delete(f"/api/jobs/{job}")
+    assert response.status_code == 204 and "x-videos-deleted" not in response.headers
+    assert not storage.deleted
+    assert (await search(api, q="Plain delete"))["total"] == 1
+
+
+async def test_a_storage_failure_keeps_the_job_and_every_video(
+    api: Api, storage: FakeStorage
+) -> None:
+    job = await make_job(api)
+    await add_video(api, job, 9_990_005, "Fail purge")
+    await stop_job(api, job)
+    storage.status = 500
+    response = await api.client.delete(f"/api/jobs/{job}", params={"purge_videos": "true"})
+    assert response.status_code == 502 and response.json()["code"] == "storage_error"
+    assert await job_exists(api, job)
+    assert await stored(api, 9_990_005) == (1, 1)
+    storage.status = 204  # повтор проходит
+    assert (
+        await api.client.delete(f"/api/jobs/{job}", params={"purge_videos": "true"})
+    ).status_code == 204
+    assert not await job_exists(api, job)
+
+
+async def test_a_running_job_is_not_purged_and_the_storage_is_not_touched(
+    api: Api, storage: FakeStorage
+) -> None:
+    job = await make_job(api)  # running
+    await add_video(api, job, 9_990_006, "Running purge")
+    response = await api.client.delete(f"/api/jobs/{job}", params={"purge_videos": "true"})
+    assert response.status_code == 409 and response.json()["code"] == "job_not_deletable"
+    assert not storage.deleted and await stored(api, 9_990_006) == (1, 1)
+
+
+async def test_purge_without_a_write_key_is_503_and_deletes_nothing(
+    api: Api, storage: FakeStorage
+) -> None:
+    api.app.state.settings.s3_agent_secret = None
+    job = await make_job(api)
+    await add_video(api, job, 9_990_007, "No key purge")
+    await stop_job(api, job)
+    response = await api.client.delete(f"/api/jobs/{job}", params={"purge_videos": "true"})
+    assert response.status_code == 503
+    assert await job_exists(api, job)
+
+
+async def test_purge_is_admin_only_and_audited_with_the_count(
+    api: Api, storage: FakeStorage
+) -> None:
+    job = await make_job(api)
+    await add_video(api, job, 9_990_008, "Purge audit")
+    await stop_job(api, job)
+    await sign_in(api, "purge-operator", ("operator",))
+    denied = await api.client.delete(f"/api/jobs/{job}", params={"purge_videos": "true"})
+    assert denied.status_code == 403 and not storage.deleted
+    await sign_in(api, "purge-admin", ("admin",))
+    assert (
+        await api.client.delete(f"/api/jobs/{job}", params={"purge_videos": "true"})
+    ).status_code == 204
+    rows = await sql(
+        api,
+        "SELECT details FROM audit_log WHERE action = 'job.delete' AND target_id = :t "
+        "ORDER BY id DESC LIMIT 1",
+        t=str(job),
+    )
+    assert rows[0][0]["purge_videos"] is True and rows[0][0]["videos_deleted"] == 1  # type: ignore[index]
