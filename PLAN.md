@@ -743,7 +743,7 @@ SIGTERM: перестать брать новое, отправить после
 - [x] **12.02** `docker-compose.server.yml`: мок, Toxiproxy, три встроенных агента, их node-exporter и демо-хосты не запускаются; Postgres и Redis без публикации портов; `S3_AGENT_UPLOADS` включён; Grafana под `/grafana/`; Prometheus с конфигом без агентов (`deploy/prometheus/prometheus.server.yml`)
 - [x] **12.03** nginx: `/grafana/` (WebSocket, Host с портом, резолв при запросе, чтобы без профиля прокси стартовал)
 - [x] **12.04** `make up-server` (Garage, init, observability, миграции) и `deploy/server/init-env.sh` (создаёт `.env` на сервере со случайными секретами, значения не печатает, существующий `.env` не трогает)
-- [ ] **12.05** `deploy/server/prepare-host.sh`: Docker, ufw (22 и 443), swap, клон; значения лимитов для агентов 1 CPU / 2 ГБ / 30 ГБ (STORAGE_LIMIT_MB ≈ 18000, MIN_FREE_SPACE_MB 4000, потоки 2) в инструкции
+- [x] **12.05** `deploy/server/prepare-host.sh`: Docker, ufw (22 и 443), swap, клон; значения лимитов для агентов 1 CPU / 2 ГБ / 30 ГБ (STORAGE_LIMIT_MB ≈ 18000, MIN_FREE_SPACE_MB 4000, потоки 2) в инструкции
 - [ ] **12.06** `docs/server-setup.md`: пошаговая инструкция переноса (DNS, подготовка, `.env`, сертификат, запуск, вход, Grafana, добавление wrk-node-1..3, первое задание, обновление и откат)
 - [ ] **12.07** Приёмка на сервере (вместе с пользователем): вход, Grafana, три агента онлайн, заливка в Garage на маленьком задании (по слову пользователя)
 - [ ] **12.08** README и «Текущее состояние», текст PR

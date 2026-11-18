@@ -102,3 +102,40 @@ def test_preflight_without_env_file_points_to_init_env(tmp_path: Path) -> None:
     result = _bash(PREFLIGHT, env={"ENV_FILE": str(tmp_path / "none"), "CERT_FILE": "x"})
     assert result.returncode == 1
     assert "init-env.sh" in result.stderr
+
+
+@pytest.mark.parametrize(
+    "name", ["init-env.sh", "preflight.sh", "prepare-host.sh", "prepare-worker.sh"]
+)
+def test_every_server_script_is_valid_bash(name: str) -> None:
+    script = ROOT / "deploy" / "server" / name
+    result = subprocess.run(  # noqa: S603
+        [str(BASH), "-n", str(script)], capture_output=True, text=True, check=False
+    )
+    assert result.returncode == 0, result.stderr
+
+
+def test_prepare_host_dry_run_opens_only_ssh_and_https(tmp_path: Path) -> None:
+    release = tmp_path / "os-release"
+    release.write_text("ID=ubuntu\nVERSION_CODENAME=noble\n", encoding="utf-8")
+    env = {"DRY_RUN": "1", "SSH_PORT": "2222", "OS_RELEASE": str(release), "PATH": "/usr/bin:/bin"}
+    result = _bash(ROOT / "deploy" / "server" / "prepare-host.sh", env=env)
+    assert result.returncode == 0, result.stderr
+    out = result.stdout
+    # на чистой системе (в PATH нет docker) шаги установки идут до файрвола
+    assert "docker-compose-plugin" in out and "download.docker.com/linux/ubuntu" in out
+    assert out.index("docker-compose-plugin") < out.index("ufw allow")
+    assert "+ ufw allow 2222/tcp" in out and "+ ufw allow 443/tcp" in out
+    assert "+ ufw default deny incoming" in out
+    # ssh разрешается раньше включения файрвола: иначе можно отрезать себя от сервера
+    assert out.index("ufw allow 2222/tcp") < out.index("ufw --force enable")
+    assert out.count("ufw allow") == 2
+
+
+def test_prepare_scripts_refuse_to_run_without_root() -> None:
+    if os.geteuid() == 0 if hasattr(os, "geteuid") else False:
+        pytest.skip("тест запущен от root")
+    for name in ("prepare-host.sh", "prepare-worker.sh"):
+        result = _bash(ROOT / "deploy" / "server" / name, env={})
+        assert result.returncode == 1
+        assert "root" in result.stderr
