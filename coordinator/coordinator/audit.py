@@ -44,6 +44,7 @@ ACTIONS: dict[tuple[str, str], str] = {
     ("POST", "/api/servers/{server_id}/deploy"): "server.deploy",
     # просмотр видео (11.09): чтение, но с выдачей ссылки на файл, поэтому в аудите
     ("GET", "/api/media/{external_id}/play"): "media.play",
+    ("DELETE", "/api/media/{external_id}"): "media.delete",
 }
 
 # Чтение, которое всё равно пишется в аудит (выдача файла или ссылки на него)

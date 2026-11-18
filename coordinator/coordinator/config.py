@@ -145,6 +145,19 @@ class Settings(BaseSettings):
         )
 
     @property
+    def s3_admin(self) -> S3Config | None:
+        """Доступ на запись для удаления видео (11.18): внутренний адрес и агентский ключ."""
+        if not (self.s3_endpoint and self.s3_agent_key_id and self.s3_agent_secret):
+            return None
+        return S3Config(
+            endpoint=self.s3_endpoint,
+            bucket=self.s3_bucket,
+            access_key=self.s3_agent_key_id,
+            secret_key=self.s3_agent_secret.get_secret_value(),
+            region=self.s3_region,
+        )
+
+    @property
     def agent_s3(self) -> S3Env | None:
         """Настройки заливки для агента на сервере; None, если выключено или не хватает данных."""
         if not (

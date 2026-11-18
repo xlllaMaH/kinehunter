@@ -8,14 +8,15 @@ nginx (`/s3/`). Смотреть может любая роль (viewer и вы�
 from datetime import UTC, datetime
 from typing import Annotated
 
-from fastapi import APIRouter, Query, Request
+from fastapi import APIRouter, Query, Request, status
 from shared.s3 import presign_get
 
-from coordinator.api.deps import RequireViewer, SessionDep
+from coordinator.api.deps import RequireOperator, RequireViewer, SessionDep
 from coordinator.api.errors import ApiError
 from coordinator.api.schemas import MediaOut, MediaPage, MediaPlayOut
 from coordinator.config import Settings
 from coordinator.db.repo import media as media_repo
+from coordinator.services import storage
 
 router = APIRouter(prefix="/api/media", tags=["media"])
 
@@ -78,6 +79,32 @@ async def get_media(external_id: int, request: Request, session: SessionDep) -> 
     if row is None:
         raise ApiError(404, "media_not_found", f"video {external_id} was not downloaded")
     return _out(row, request.app.state.settings)
+
+
+@router.delete(
+    "/{external_id}", dependencies=[RequireOperator], status_code=status.HTTP_204_NO_CONTENT
+)
+async def delete_media(external_id: int, request: Request, session: SessionDep) -> None:
+    """Удаляет видео насовсем: объекты в хранилище (видео, метаданные, превью), запись каталога и
+    записи файлов. Необратимо. Если хранилище не отвечает, ничего не удаляется (502), повторить
+    можно позже. Видео, лежащее только на агенте, удалять нечего (404): оно не в каталоге."""
+    settings: Settings = request.app.state.settings
+    cfg = settings.s3_admin
+    if cfg is None:
+        raise ApiError(503, "storage_disabled", "the video storage is not configured for deletion")
+    row = await media_repo.get_stored(session, external_id)
+    if row is None:
+        raise ApiError(404, "media_not_found", f"video {external_id} is not in the storage")
+    try:
+        await storage.delete_objects(
+            cfg, storage.video_keys(external_id, row.s3_key, row.thumb_key)
+        )
+    except storage.StorageError as exc:
+        raise ApiError(502, "storage_error", str(exc)) from exc
+    await media_repo.forget(session, [external_id])
+    await media_repo.forget_files(session, [external_id])
+    # Фиксируем до ответа: иначе клиент, обновив список, мог бы ещё увидеть удалённое видео
+    await session.commit()
 
 
 @router.get("/{external_id}/play", dependencies=[RequireViewer], response_model=MediaPlayOut)

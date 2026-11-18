@@ -378,7 +378,13 @@ export interface paths {
         get: operations["get_media_api_media__external_id__get"];
         put?: never;
         post?: never;
-        delete?: never;
+        /**
+         * Delete Media
+         * @description Удаляет видео насовсем: объекты в хранилище (видео, метаданные, превью), запись каталога и
+         *     записи файлов. Необратимо. Если хранилище не отвечает, ничего не удаляется (502), повторить
+         *     можно позже. Видео, лежащее только на агенте, удалять нечего (404): оно не в каталоге.
+         */
+        delete: operations["delete_media_api_media__external_id__delete"];
         options?: never;
         head?: never;
         patch?: never;
@@ -2420,6 +2426,37 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["MediaOut"];
                 };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    delete_media_api_media__external_id__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                external_id: number;
+            };
+            cookie?: {
+                access_token?: string | null;
+            };
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description Validation Error */
             422: {

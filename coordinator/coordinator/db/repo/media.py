@@ -167,6 +167,22 @@ async def stored_for_job(session: AsyncSession, job_id: int) -> list[Media]:
     return list(rows)
 
 
+async def forget_files(session: AsyncSession, external_ids: list[int]) -> int:
+    """Убирает записи файлов этих видео (они указывали на удалённые данные).
+
+    Иначе удалённое видео вернулось бы в список как «только на агенте». Элементы заданий остаются.
+    """
+    if not external_ids:
+        return 0
+    downloads = (
+        select(Download.id)
+        .join(Item, Item.id == Download.item_id)
+        .where(Item.external_id.in_(external_ids))
+    )
+    result = await session.execute(delete(File).where(File.download_id.in_(downloads)))
+    return int(result.rowcount)  # type: ignore[attr-defined]
+
+
 async def forget(session: AsyncSession, external_ids: list[int]) -> int:
     """Убирает записи каталога (после того как объекты в хранилище удалены). Возвращает число."""
     if not external_ids:

@@ -22,6 +22,7 @@ ENDPOINTS = [
     ("GET", "/api/media", "viewer"),
     ("GET", "/api/media/1", "viewer"),
     ("GET", "/api/media/1/play", "viewer"),
+    ("DELETE", "/api/media/1", "operator"),
     ("POST", "/api/jobs", "operator"),
     ("PATCH", "/api/jobs/1", "operator"),
     ("POST", "/api/jobs/1/start", "operator"),

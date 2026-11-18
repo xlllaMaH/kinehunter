@@ -1693,6 +1693,56 @@
             }
           }
         }
+      },
+      "delete": {
+        "tags": [
+          "media"
+        ],
+        "summary": "Delete Media",
+        "description": "Удаляет видео насовсем: объекты в хранилище (видео, метаданные, превью), запись каталога и\nзаписи файлов. Необратимо. Если хранилище не отвечает, ничего не удаляется (502), повторить\nможно позже. Видео, лежащее только на агенте, удалять нечего (404): оно не в каталоге.",
+        "operationId": "delete_media_api_media__external_id__delete",
+        "parameters": [
+          {
+            "name": "external_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "External Id"
+            }
+          },
+          {
+            "name": "access_token",
+            "in": "cookie",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Access Token"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
       }
     },
     "/api/media/{external_id}/play": {
