@@ -105,7 +105,8 @@ def test_preflight_without_env_file_points_to_init_env(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize(
-    "name", ["init-env.sh", "preflight.sh", "prepare-host.sh", "prepare-worker.sh"]
+    "name",
+    ["init-env.sh", "preflight.sh", "prepare-host.sh", "prepare-worker.sh", "create-user.sh"],
 )
 def test_every_server_script_is_valid_bash(name: str) -> None:
     script = ROOT / "deploy" / "server" / name
@@ -118,18 +119,25 @@ def test_every_server_script_is_valid_bash(name: str) -> None:
 def test_prepare_host_dry_run_opens_only_ssh_and_https(tmp_path: Path) -> None:
     release = tmp_path / "os-release"
     release.write_text("ID=ubuntu\nVERSION_CODENAME=noble\n", encoding="utf-8")
-    env = {"DRY_RUN": "1", "SSH_PORT": "2222", "OS_RELEASE": str(release), "PATH": "/usr/bin:/bin"}
+    env = {
+        "DRY_RUN": "1",
+        "SSH_PORT": "2222",
+        "SUDO_USER": "deploy",
+        "OS_RELEASE": str(release),
+        "PATH": "/usr/bin:/bin",
+    }
     result = _bash(ROOT / "deploy" / "server" / "prepare-host.sh", env=env)
     assert result.returncode == 0, result.stderr
     out = result.stdout
     # на чистой системе (в PATH нет docker) шаги установки идут до файрвола
     assert "docker-compose-plugin" in out and "download.docker.com/linux/ubuntu" in out
-    assert out.index("docker-compose-plugin") < out.index("ufw allow")
-    assert "+ ufw allow 2222/tcp" in out and "+ ufw allow 443/tcp" in out
+    assert out.index("docker-compose-plugin") < out.index("ufw limit")
+    assert "+ ufw limit 2222/tcp" in out and "+ ufw allow 443/tcp" in out
     assert "+ ufw default deny incoming" in out
+    assert "+ usermod -aG docker deploy" in out  # пользователь sudo попадает в группу docker
     # ssh разрешается раньше включения файрвола: иначе можно отрезать себя от сервера
-    assert out.index("ufw allow 2222/tcp") < out.index("ufw --force enable")
-    assert out.count("ufw allow") == 2
+    assert out.index("ufw limit 2222/tcp") < out.index("ufw --force enable")
+    assert out.count("ufw allow") == 1 and out.count("ufw limit") == 1
 
 
 def test_prepare_scripts_refuse_to_run_without_root() -> None:
@@ -139,3 +147,34 @@ def test_prepare_scripts_refuse_to_run_without_root() -> None:
         result = _bash(ROOT / "deploy" / "server" / name, env={})
         assert result.returncode == 1
         assert "root" in result.stderr
+
+
+CREATE_USER = ROOT / "deploy" / "server" / "create-user.sh"
+
+
+def test_create_user_dry_run_sets_sudo_without_password_and_docker_group() -> None:
+    result = _bash(CREATE_USER, "deploy", "--docker", env={"DRY_RUN": "1"})
+    assert result.returncode == 0, result.stderr
+    out = result.stdout
+    assert "+ adduser --disabled-password --gecos  deploy" in out
+    assert "+ passwd deploy" in out
+    assert "/etc/sudoers.d/90-deploy: deploy ALL=(ALL) NOPASSWD:ALL" in out
+    assert "+ usermod -aG docker deploy" in out
+    # без --docker группа docker не выдаётся
+    plain = _bash(CREATE_USER, "deploy", env={"DRY_RUN": "1"}).stdout
+    assert "usermod" not in plain
+
+
+@pytest.mark.parametrize("args", [(), ("root",), ("Bad Name",), ("x",), ("deploy", "--wat")])
+def test_create_user_refuses_bad_arguments(args: tuple[str, ...]) -> None:
+    result = _bash(CREATE_USER, *args, env={"DRY_RUN": "1"})
+    assert result.returncode == 2
+    assert "usage" in result.stderr
+
+
+def test_create_user_refuses_to_run_without_root() -> None:
+    if hasattr(os, "geteuid") and os.geteuid() == 0:
+        pytest.skip("тест запущен от root")
+    result = _bash(CREATE_USER, "deploy", env={})
+    assert result.returncode == 1
+    assert "root" in result.stderr

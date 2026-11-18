@@ -31,7 +31,7 @@ else
   exit 1
 fi
 
-run ufw allow "${SSH_PORT}/tcp"
+run ufw limit "${SSH_PORT}/tcp"
 run ufw default deny incoming
 run ufw default allow outgoing
 run ufw --force enable

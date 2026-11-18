@@ -64,6 +64,13 @@ else
   run systemctl enable --now docker
 fi
 
+# Пользователь, запустивший скрипт через sudo, попадает в группу docker и дальше запускает make
+# без root (группа вступает в силу после нового входа по SSH)
+if [[ -n "${SUDO_USER:-}" && "${SUDO_USER}" != "root" ]]; then
+  log "добавляю ${SUDO_USER} в группу docker (войди по SSH заново, чтобы она заработала)"
+  run usermod -aG docker "${SUDO_USER}"
+fi
+
 # 2. Ротация логов контейнеров
 DAEMON=/etc/docker/daemon.json
 if [[ -f "$DAEMON" ]] && grep -q '"max-size"' "$DAEMON"; then
@@ -89,8 +96,8 @@ fi
 if ! command -v ufw >/dev/null 2>&1; then
   run apt-get install -y ufw
 fi
-# SSH разрешаем до включения: иначе можно отрезать себя от сервера
-run ufw allow "${SSH_PORT}/tcp"
+# SSH с ограничением частоты подключений (защита пароля от перебора) разрешаем до включения: иначе можно отрезать себя от сервера
+run ufw limit "${SSH_PORT}/tcp"
 run ufw allow 443/tcp
 run ufw default deny incoming
 run ufw default allow outgoing
