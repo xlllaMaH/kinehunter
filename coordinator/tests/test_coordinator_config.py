@@ -157,3 +157,36 @@ def test_s3_config_signs_with_the_internal_host() -> None:
     assert cfg is not None
     assert (cfg.bucket, cfg.region, cfg.host) == ("videos", "garage", "garage:3900")
     assert "read-secret" not in repr(cfg)
+
+
+def test_agent_s3_is_off_unless_enabled_and_complete() -> None:
+    full = {
+        "DATABASE_URL": DB_URL,
+        "S3_ENDPOINT": "http://garage:3900",
+        "S3_AGENT_KEY_ID": "GKagent0123456789",
+        "S3_AGENT_SECRET": "agent-secret-0123456789",
+    }
+    assert make(**full).agent_s3 is None  # флаг выключен
+    on = full | {"S3_AGENT_UPLOADS": "true"}
+    assert make(**on).agent_s3 is not None
+    assert make(**(on | {"S3_AGENT_SECRET": ""})).agent_s3 is None
+    assert make(**(on | {"S3_ENDPOINT": ""})).agent_s3 is None
+
+
+def test_agent_s3_goes_through_the_proxy_and_signs_the_storage_host() -> None:
+    cfg = make(
+        DATABASE_URL=DB_URL,
+        S3_ENDPOINT="http://garage:3900",
+        S3_AGENT_KEY_ID="GKagent0123456789",
+        S3_AGENT_SECRET="agent-secret-0123456789",
+        S3_AGENT_UPLOADS="true",
+        AGENT_COORDINATOR_URL="https://coordinator.example:8443/",
+    ).agent_s3
+    assert cfg is not None
+    assert cfg.endpoint == "https://coordinator.example:8443/s3"  # без двойного слэша
+    assert (cfg.sign_host, cfg.bucket, cfg.access_key) == (
+        "garage:3900",
+        "videos",
+        "GKagent0123456789",
+    )
+    assert "agent-secret" not in repr(cfg)

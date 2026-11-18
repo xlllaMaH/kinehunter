@@ -107,6 +107,11 @@ services:
       S3_BUCKET: ${S3_BUCKET:-videos}
       S3_READ_KEY_ID: ${S3_READ_KEY_ID:-}
       S3_READ_SECRET: ${S3_READ_SECRET:-}
+      # Агентам на серверах (деплой по SSH) передаётся агентский ключ и адрес /s3 на nginx; только
+      # при `make up-storage` (он ставит AGENT_S3_ENDPOINT), иначе заливка у них выключена
+      S3_AGENT_UPLOADS: ${AGENT_S3_ENDPOINT:+true}
+      S3_AGENT_KEY_ID: ${S3_AGENT_KEY_ID:-}
+      S3_AGENT_SECRET: ${S3_AGENT_SECRET:-}
       # Агенту с меньшим свободным местом блоки не выдаются. На учебном стенде у worker-03 всего
       # 500 МБ (tmpfs), поэтому порог 100 МБ; для настоящего сайта в .env ставь около 5000.
       MIN_FREE_SPACE_MB: ${MIN_FREE_SPACE_MB:-100}
