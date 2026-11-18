@@ -1,0 +1,72 @@
+// Grafana Alloy стенда (8.06): собирает логи контейнеров compose и шлёт их в Loki.
+// Сокет Docker смонтирован только для чтения и только в профиле observability; Alloy ходит в него
+// лишь за списком контейнеров и их логами. Телеметрия выключена флагом --disable-reporting.
+
+discovery.docker "stand" {
+  host = "unix:///var/run/docker.sock"
+  // только контейнеры этого стенда, чужие на машине не читаем
+  filter {
+    name   = "label"
+    values = ["com.docker.compose.project=video-discovery"]
+  }
+}
+
+discovery.relabel "stand" {
+  targets = discovery.docker.stand.targets
+
+  // service: имя сервиса compose (coordinator, worker-01, postgres, ...)
+  rule {
+    source_labels = ["__meta_docker_container_label_com_docker_compose_service"]
+    target_label  = "service"
+  }
+  // worker: только у агентов, тот же лейбл, что в метриках Prometheus
+  rule {
+    source_labels = ["__meta_docker_container_label_com_docker_compose_service"]
+    regex         = "(worker-[0-9]+)"
+    target_label  = "worker"
+    replacement   = "$1"
+  }
+}
+
+loki.source.docker "stand" {
+  host       = "unix:///var/run/docker.sock"
+  targets    = discovery.relabel.stand.output
+  forward_to = [loki.process.stand.receiver]
+}
+
+loki.process "stand" {
+  // JSON-логи координатора и агентов (shared/logs.py): уровень становится меткой,
+  // job_id и worker_id остаются в структурированных метаданных (фильтр без лишних потоков)
+  stage.match {
+    selector = "{service=~\"coordinator|migrate|worker-[0-9]+\"}"
+
+    stage.json {
+      expressions = {
+        level     = "level",
+        job_id    = "job_id",
+        worker_id = "worker_id",
+        logger    = "logger",
+      }
+    }
+    stage.labels {
+      values = { level = "" }
+    }
+    stage.structured_metadata {
+      values = { job_id = "", worker_id = "", logger = "" }
+    }
+  }
+
+  // вторая линия защиты: логи и так маскируют секреты (6.22), здесь добиваем Bearer-заголовки
+  stage.replace {
+    expression = `(?i)(bearer\s+)[A-Za-z0-9._~+/=-]{6,}`
+    replace    = "${1}***"
+  }
+
+  forward_to = [loki.write.stand.receiver]
+}
+
+loki.write "stand" {
+  endpoint {
+    url = "http://loki:3100/loki/api/v1/push"
+  }
+}

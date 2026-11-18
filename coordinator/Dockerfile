@@ -17,6 +17,15 @@ COPY coordinator/alembic.ini coordinator/
 COPY coordinator/migrations coordinator/migrations
 RUN uv sync --package vd-coordinator --no-dev
 
+# Артефакт агента для деплоя по SSH (этап 9): wheel агента и общего пакета плюс requirements с
+# хешами из uv.lock. Координатор заливает их на сервер и ставит там в venv (ssh/deploy.py).
+COPY agent/agent agent/agent
+RUN uv build --package vd-agent --wheel --out-dir /app/agent-dist \
+    && uv build --package vd-shared --wheel --out-dir /app/agent-dist \
+    && uv export --package vd-agent --no-dev --no-emit-workspace --frozen \
+       --format requirements-txt --output-file /app/agent-dist/requirements.txt \
+    && rm -rf agent/agent
+
 # alembic.ini лежит в coordinator/, поэтому и миграции, и приложение запускаются оттуда
 WORKDIR /app/coordinator
 CMD ["alembic", "upgrade", "head"]

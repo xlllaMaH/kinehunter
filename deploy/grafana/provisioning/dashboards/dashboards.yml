@@ -1,0 +1,13 @@
+# Дашборды из файлов (8.07): всё, что лежит в deploy/grafana/dashboards, появляется в папке «Стенд».
+# Правка в интерфейсе не сохраняется (allowUiUpdates: false): источник правды файлы в репозитории.
+apiVersion: 1
+
+providers:
+  - name: stand
+    folder: Стенд
+    type: file
+    disableDeletion: true
+    allowUiUpdates: false
+    updateIntervalSeconds: 30
+    options:
+      path: /var/lib/grafana/dashboards

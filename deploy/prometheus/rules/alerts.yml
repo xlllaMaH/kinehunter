@@ -1,0 +1,131 @@
+# Правила тревог (8.11). Проверка: `make check-alerts` (promtool: синтаксис и тесты на подставных рядах).
+# Тревоги видны в Prometheus (/alerts) и в Grafana; отправка в Telegram это опциональная задача 8.12.
+groups:
+  - name: agents
+    rules:
+      - alert: AgentNoHeartbeat
+        expr: vd_worker_heartbeat_age_seconds > 30
+        for: 30s
+        labels: {severity: critical}
+        annotations:
+          summary: "Агент {{ $labels.worker }} не шлёт heartbeat"
+          description: "Последний heartbeat {{ $value | humanizeDuration }} назад (норма раз в 5 секунд)."
+
+      - alert: AgentMetricsDown
+        expr: up{job="agent"} == 0
+        for: 1m
+        labels: {severity: warning}
+        annotations:
+          summary: "Метрики агента {{ $labels.worker }} недоступны"
+          description: "Prometheus не может опросить агента: он остановлен, перезапускается или завис."
+
+      - alert: AgentLowDisk
+        expr: vd_agent_disk_free_bytes / vd_agent_disk_total_bytes < 0.10
+        for: 2m
+        labels: {severity: warning}
+        annotations:
+          summary: "У агента {{ $labels.worker }} мало места"
+          description: "Свободно {{ $value | humanizePercentage }} его места; ниже порога агент перестаёт брать блоки."
+
+      - alert: AgentHighCpu
+        expr: vd_agent_cpu_percent > 90
+        for: 5m
+        labels: {severity: warning}
+        annotations:
+          summary: "Агент {{ $labels.worker }} загружен по CPU"
+          description: "CPU {{ $value | printf \"%.0f\" }}% дольше 5 минут."
+
+      - alert: AgentHighMemory
+        expr: 100 * vd_agent_memory_used_bytes / vd_agent_memory_total_bytes > 90
+        for: 5m
+        labels: {severity: warning}
+        annotations:
+          summary: "Агент {{ $labels.worker }} почти исчерпал память"
+          description: "Занято {{ $value | printf \"%.0f\" }}% лимита контейнера (в эту цифру входит файловый кэш, см. 7.19)."
+
+      - alert: AgentVersionMismatch
+        expr: count(count by (version) (vd_agent_info)) > 1
+        for: 5m
+        labels: {severity: warning}
+        annotations:
+          summary: "Агенты работают на разных версиях"
+          description: "Версий в работе: {{ $value }}. После обновления все агенты должны быть на одной."
+
+  - name: target
+    rules:
+      - alert: TargetManyThrottles
+        expr: |
+          sum by (worker) (rate(vd_agent_target_requests_total{status="429"}[5m]))
+            / sum by (worker) (rate(vd_agent_target_requests_total[5m])) > 0.05
+        for: 5m
+        labels: {severity: warning}
+        annotations:
+          summary: "Сайт часто отвечает 429 агенту {{ $labels.worker }}"
+          description: "Доля 429 среди запросов {{ $value | humanizePercentage }}; агент сам снижает темп, но стоит проверить лимиты."
+
+      - alert: TargetErrorsGrowing
+        expr: |
+          sum by (worker) (rate(vd_agent_target_requests_total{status=~"error|5.."}[5m]))
+            / sum by (worker) (rate(vd_agent_target_requests_total[5m])) > 0.2
+        for: 5m
+        labels: {severity: warning}
+        annotations:
+          summary: "У агента {{ $labels.worker }} растут ошибки запросов к сайту"
+          description: "Обрывы связи и ответы 5xx: {{ $value | humanizePercentage }} запросов."
+
+  - name: coordinator
+    rules:
+      - alert: CoordinatorDown
+        expr: up{job="coordinator"} == 0
+        for: 1m
+        labels: {severity: critical}
+        annotations:
+          summary: "Координатор недоступен для Prometheus"
+          description: "Метрики координатора не опрашиваются: он остановлен или завис."
+
+      - alert: CoordinatorErrorsGrowing
+        expr: sum(rate(vd_http_requests_total{status=~"5.."}[5m])) > 0.1
+        for: 5m
+        labels: {severity: warning}
+        annotations:
+          summary: "Координатор отвечает 5xx"
+          description: "{{ $value | printf \"%.2f\" }} ошибок в секунду; смотрите логи координатора."
+
+      - alert: SnapshotStale
+        expr: vd_snapshot_fresh == 0 and on() vd_jobs{status="running"} > 0
+        for: 2m
+        labels: {severity: warning}
+        annotations:
+          summary: "Живые цифры заданий не обновляются"
+          description: "Задание идёт, а расчётный снимок агрегатора пуст: проверьте Redis и агрегатор."
+
+  - name: jobs
+    rules:
+      - alert: JobStalled
+        expr: |
+          sum(vd_jobs{status="running"}) > 0
+            and on() vd_ids_per_second < 0.01
+            and on() vd_bytes_per_second < 1
+        for: 5m
+        labels: {severity: critical}
+        annotations:
+          summary: "Задание идёт, а работа не движется"
+          description: "Нет ни проверки id, ни скачивания 5 минут: свободных агентов нет или они ждут."
+
+      - alert: JobSpeedDrop
+        expr: |
+          vd_ids_per_second < 0.3 * avg_over_time(vd_ids_per_second[30m] offset 10m)
+            and on() avg_over_time(vd_ids_per_second[30m] offset 10m) > 1
+        for: 5m
+        labels: {severity: warning}
+        annotations:
+          summary: "Скорость проверки упала"
+          description: "Сейчас {{ $value | printf \"%.1f\" }} id/с, это меньше 30% от обычной за последние полчаса."
+
+      - alert: ChunkQueueStuck
+        expr: vd_chunks_oldest_pending_age_seconds > 600 and on() vd_workers{status="online"} > 0
+        for: 2m
+        labels: {severity: warning}
+        annotations:
+          summary: "Свободный блок слишком долго ждёт агента"
+          description: "Самый старый блок стоит в очереди {{ $value | humanizeDuration }}, хотя агенты онлайн."

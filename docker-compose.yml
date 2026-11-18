@@ -87,6 +87,11 @@ services:
       AGENT_ENROLLMENT_KEY: ${AGENT_ENROLLMENT_KEY:?задай AGENT_ENROLLMENT_KEY в .env}
       # Ключ подписи входа пользователей (JWT), не короче 32 символов. Без него вход выключен.
       JWT_SECRET: ${JWT_SECRET:?задай JWT_SECRET в .env (не короче 32 символов)}
+      # Ключ шифрования доступа к серверам (этап 9, страница «Серверы»). Без него она выключена.
+      CREDENTIALS_KEY: ${CREDENTIALS_KEY:-}
+      # Деплой агентов по SSH: по какому адресу агент на сервере достаёт координатора и чьему
+      # сертификату верит (тот же самоподписанный, что у proxy)
+      AGENT_COORDINATOR_URL: ${AGENT_COORDINATOR_URL:-https://proxy:8443}
       COOKIE_SECURE: ${COOKIE_SECURE:-true}
       # Агенту с меньшим свободным местом блоки не выдаются. На учебном стенде у worker-03 всего
       # 500 МБ (tmpfs), поэтому порог 100 МБ; для настоящего сайта в .env ставь около 5000.
@@ -98,6 +103,8 @@ services:
         condition: service_healthy
       migrate:
         condition: service_completed_successfully
+    volumes:
+      - ./deploy/certs/server.crt:/certs/agent-ca.crt:ro
     expose:
       - "8000"  # наружу только через proxy (HTTPS)
     healthcheck:
@@ -227,7 +234,207 @@ services:
     volumes:
       - ./deploy/certs/server.crt:/certs/ca.crt:ro
 
+  # ---- Наблюдаемость (этап 8): метрики, логи, дашборды. Профиль observability: обычный `make up`
+  # и тесты эти сервисы не поднимают. Запуск: `make up-obs`. Все порты внутри сети compose;
+  # наружу (на 127.0.0.1) выходят только Prometheus и Grafana.
+
+  # node_exporter рядом с каждым агентом (8.03). Процессор, память, нагрузка и сеть он берёт у
+  # виртуальной машины Docker (общие для всех контейнеров), а занятое место тома агента видит
+  # только там, где том монтируется (worker-01, worker-02). Хранилище worker-03 это tmpfs, его
+  # место смотрим по метрикам самого агента (vd_agent_disk_*). Образ закреплён по digest.
+  node-exporter-01: &node-exporter
+    image: prom/node-exporter:v1.12.1@sha256:1b4e4438faca4dd7e001dd445d161a4a2091b0fededa84093b3a8dfeae1f1be0
+    profiles: [observability]
+    command:
+      - --collector.disable-defaults
+      - --collector.cpu
+      - --collector.meminfo
+      - --collector.loadavg
+      - --collector.netdev
+      - --collector.filesystem
+      - --collector.filesystem.mount-points-include=^/data$$
+      - --web.listen-address=:9100
+    mem_limit: 64m
+    expose:
+      - "9100"
+    volumes:
+      - worker-01-data:/data:ro
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:9100/metrics"]
+      interval: 10s
+      timeout: 3s
+      retries: 6
+
+  node-exporter-02:
+    <<: *node-exporter
+    volumes:
+      - worker-02-data:/data:ro
+
+  node-exporter-03:
+    <<: *node-exporter
+    volumes: []
+
+  # Prometheus (8.04): метрики координатора, агентов и node_exporter, хранение 7 суток и не более
+  # 5 ГБ на диске (что наступит раньше). Наружу только на 127.0.0.1 для проверки запросов.
+  prometheus:
+    image: prom/prometheus:v3.16.0@sha256:e04987641b57704f408e31f6373ba4138ecf27cb4a165d24aabb6c38fddd0f06
+    profiles: [observability]
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=7d
+      - --storage.tsdb.retention.size=5GB
+    mem_limit: 512m
+    ports:
+      - "127.0.0.1:${PROMETHEUS_PORT:-9090}:9090"
+    volumes:
+      - ./deploy/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./deploy/prometheus/rules:/etc/prometheus/rules:ro
+      - prometheus-data:/prometheus
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:9090/-/healthy"]
+      interval: 10s
+      timeout: 3s
+      retries: 6
+
+  # Loki (8.05): логи, хранение 7 суток (компактор удаляет старое), телеметрия выключена. Порт 3100
+  # только внутри сети. Место ограничено временем хранения и потолком приёма (deploy/loki/loki.yml),
+  # прямого лимита в гигабайтах у Loki нет.
+  loki:
+    image: grafana/loki:3.7.10@sha256:b43c257ccfc925d4a50b8717cac61a3b51df8c48d01847936057e5c4075a24a7
+    profiles: [observability]
+    command: ["-config.file=/etc/loki/loki.yml", "-target=all"]
+    mem_limit: 512m
+    expose:
+      - "3100"
+    volumes:
+      - ./deploy/loki/loki.yml:/etc/loki/loki.yml:ro
+      - loki-data:/loki
+    # В образе нет ни shell, ни wget: проверки здоровья изнутри нет. Готовность: GET /ready (после
+    # старта до минуты-двух Loki отвечает 503, потом ready).
+
+  # Grafana Alloy (8.06): собирает логи контейнеров этого стенда в Loki. Сокет Docker смонтирован
+  # только для чтения (флаг :ro защищает файл сокета; сам Alloy просит у Docker только список
+  # контейнеров и логи). Телеметрия выключена. Работает только в профиле observability.
+  alloy:
+    image: grafana/alloy:v1.22.0@sha256:9acc2529bc1edb7f5b2bd801dd8334ebc80c158e3a9e5526ecd7c9a273d43189
+    profiles: [observability]
+    command:
+      - run
+      - /etc/alloy/config.alloy
+      - --storage.path=/var/lib/alloy/data
+      - --server.http.listen-addr=0.0.0.0:12345
+      - --disable-reporting
+    mem_limit: 256m
+    expose:
+      - "12345"
+    volumes:
+      - ./deploy/alloy/config.alloy:/etc/alloy/config.alloy:ro
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - alloy-data:/var/lib/alloy/data
+    depends_on:
+      - loki
+
+  # Grafana (8.07): источники и дашборды из deploy/grafana, вход по логину и паролю (пароль из
+  # GRAFANA_ADMIN_PASSWORD в .env, Grafana запоминает его при первом запуске; пустым пароль быть не
+  # должен, это проверяет make up-obs, а не compose: иначе без пароля ломались бы все команды compose), регистрация и анонимный доступ
+  # выключены. Наружу только на 127.0.0.1:3000. Наружу в интернет Grafana ничего не отправляет:
+  # телеметрия, проверка обновлений, граватар, новости и установка плагинов выключены.
+  grafana:
+    image: grafana/grafana:13.3.1@sha256:0615ec4fbd4072004b7d86b46ded63013a74b7d6eb1119273dd89e8fa25c13cf
+    profiles: [observability]
+    environment:
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:-}
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_AUTH_ANONYMOUS_ENABLED: "false"
+      GF_SECURITY_DISABLE_GRAVATAR: "true"
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+      GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES: "false"
+      GF_ANALYTICS_FEEDBACK_LINKS_ENABLED: "false"
+      GF_NEWS_NEWS_FEED_ENABLED: "false"
+      GF_PLUGINS_PREINSTALL_DISABLED: "true"
+      GF_PLUGINS_PLUGIN_ADMIN_ENABLED: "false"
+      GF_LOG_MODE: console
+      GF_LOG_CONSOLE_FORMAT: json
+    mem_limit: 512m
+    ports:
+      - "127.0.0.1:${GRAFANA_PORT:-3000}:3000"
+    volumes:
+      - ./deploy/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./deploy/grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - grafana-data:/var/lib/grafana
+    depends_on:
+      prometheus:
+        condition: service_healthy
+      loki:
+        condition: service_started
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:3000/api/health"]
+      interval: 10s
+      timeout: 3s
+      retries: 10
+      # первый запуск применяет сотни миграций базы и на медленном диске занимает минуты
+      start_period: 300s
+
+  # ---- Демо-хосты для деплоя агента по SSH (этап 9). Профиль ssh-hosts: `make up-hosts`.
+  # Каждый хост это контейнер с systemd, sshd, Python и ffmpeg (deploy/ssh-host). Вход пользователя
+  # deploy по ключу из Docker secret; ключи хоста создаются при первом запуске контейнера.
+  # systemd в контейнере: свой cgroup namespace хоста, tmpfs для /run и сигнал остановки SIGRTMIN+3.
+  host-01: &ssh-host
+    image: video-discovery-ssh-host
+    build:
+      context: .
+      dockerfile: deploy/ssh-host/Dockerfile
+    profiles: [ssh-hosts]
+    hostname: host-01
+    cgroup: host
+    tmpfs:
+      - /run:exec
+      - /run/lock
+      - /tmp
+    volumes:
+      - /sys/fs/cgroup:/sys/fs/cgroup:rw
+      - host-01-agent:/var/lib/vd-agent
+    secrets:
+      - ssh_authorized_keys
+    mem_limit: 768m
+    expose:
+      - "22"
+    healthcheck:
+      test: ["CMD", "systemctl", "is-active", "--quiet", "ssh"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  host-02:
+    <<: *ssh-host
+    hostname: host-02
+    volumes:
+      - /sys/fs/cgroup:/sys/fs/cgroup:rw
+      - host-02-agent:/var/lib/vd-agent
+
+  host-03:
+    <<: *ssh-host
+    hostname: host-03
+    volumes:
+      - /sys/fs/cgroup:/sys/fs/cgroup:rw
+      - host-03-agent:/var/lib/vd-agent
+
+secrets:
+  # публичный ключ пользователя deploy на демо-хостах (создаётся `make ssh-keys`)
+  ssh_authorized_keys:
+    file: ./deploy/ssh/id_ed25519.pub
+
 volumes:
   postgres-data:
   worker-01-data:
   worker-02-data:
+  prometheus-data:
+  loki-data:
+  alloy-data:
+  grafana-data:
+  host-01-agent:
+  host-02-agent:
+  host-03-agent:

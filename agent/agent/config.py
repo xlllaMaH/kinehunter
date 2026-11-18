@@ -40,6 +40,8 @@ class AgentSettings(BaseSettings):
     pickup_interval_s: float = Field(default=15.0, gt=0)
     # Качество не выше этой высоты кадра (1080 = лучшее из того, что отдаёт сайт)
     download_max_height: int = Field(default=1080, ge=144, le=4320)
+    # Порт метрик Prometheus (8.02) внутри сети compose; 0 выключает сервер метрик
+    metrics_port: int = Field(default=9101, ge=0, le=65535)
     log_level: str = "INFO"
 
     @field_validator("worker_name")

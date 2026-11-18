@@ -25,6 +25,14 @@ export const WORKER_STATUS: Record<string, StatusView> = {
   disabled: { label: "отключён", color: "gray" },
 };
 
+export const SERVER_STATUS: Record<string, StatusView> = {
+  new: { label: "добавлен", color: "gray" },
+  checked: { label: "проверен", color: "cyan" },
+  deploying: { label: "идёт установка", color: "blue" },
+  deployed: { label: "агент установлен", color: "green" },
+  failed: { label: "ошибка", color: "red" },
+};
+
 export const ITEM_STATUS: Record<string, StatusView> = {
   pending: { label: "ждёт проверки", color: "gray" },
   checking: { label: "проверяется", color: "cyan" },

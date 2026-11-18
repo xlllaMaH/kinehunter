@@ -1,7 +1,7 @@
 SHELL := bash
 .DEFAULT_GOAL := help
 
-.PHONY: help install up up-real down logs lint lint-py lint-front fmt test test-py test-front front-install front-build front-dev api-gen migrate seed e2e e2e2 stop-worker-02 start-worker-02 certs certs-renew
+.PHONY: help install up up-real up-obs up-real-obs check-alerts ssh-keys up-hosts e2e-ssh down logs lint lint-py lint-front fmt test test-py test-front front-install front-build front-dev api-gen migrate seed e2e e2e2 stop-worker-02 start-worker-02 certs certs-renew
 
 help: ## Показать список команд
 	@grep -E '^[a-z0-9-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  make %-16s %s\n", $$1, $$2}'
@@ -30,8 +30,34 @@ up-real: .env deploy/certs/server.crt ## Поднять стенд против 
 	docker compose -f docker-compose.yml -f docker-compose.real.yml up -d --wait
 	docker compose wait migrate
 
+up-obs: .env deploy/certs/server.crt ## Стенд с метриками, логами и дашбордами (профиль observability: Prometheus, Loki, Alloy, Grafana)
+	@grep -qE '^GRAFANA_ADMIN_PASSWORD=.{8,}' .env || { echo 'Добавь в .env строку GRAFANA_ADMIN_PASSWORD=<пароль не короче 8 символов> (вход в Grafana)'; exit 1; }
+	docker compose --profile observability up -d --wait
+	docker compose wait migrate
+
+up-real-obs: .env deploy/certs/server.crt ## То же на настоящем kinescope.io (up-real + профиль observability)
+	@grep -qE '^GRAFANA_ADMIN_PASSWORD=.{8,}' .env || { echo 'Добавь в .env строку GRAFANA_ADMIN_PASSWORD=<пароль не короче 8 символов> (вход в Grafana)'; exit 1; }
+	docker compose -f docker-compose.yml -f docker-compose.real.yml --profile observability up -d --wait
+	docker compose wait migrate
+
+check-alerts: ## Проверить правила тревог Prometheus и их тесты (promtool из образа Prometheus)
+	docker compose --profile observability run --rm --no-deps --entrypoint sh -v "$(CURDIR)/deploy/prometheus:/p:ro" prometheus -c "promtool check rules /p/rules/alerts.yml && cd /p/tests && promtool test rules alerts_test.yml"
+
+ssh-keys: ## Создать SSH-ключ координатора для демо-хостов (deploy/ssh/, вне git; существующий не трогает)
+	@mkdir -p deploy/ssh
+	@test -f deploy/ssh/id_ed25519 || ssh-keygen -q -t ed25519 -N "" -C "vd-coordinator-demo" -f deploy/ssh/id_ed25519
+	@echo "ключ: deploy/ssh/id_ed25519 (публичный: deploy/ssh/id_ed25519.pub)"
+
+up-hosts: ssh-keys ## Поднять демо-хосты host-01..03 для деплоя агента по SSH (профиль ssh-hosts)
+	docker compose --profile ssh-hosts up -d --wait host-01 host-02 host-03
+
+e2e-ssh: .env ssh-keys ## Приёмка этапа 9: деплой агентов на host-01..03 и задание на них (нужны make up-hosts и CREDENTIALS_KEY в .env); ARGS=--keep оставляет серверы
+	MSYS_NO_PATHCONV=1 TARGET_BASE_URL= docker compose exec -T coordinator sh -c 'cat > /tmp/e2e_ssh.py' < scripts/e2e_ssh.py
+	MSYS_NO_PATHCONV=1 TARGET_BASE_URL= docker compose exec -T coordinator sh -c 'cat > /tmp/e2e_key && chmod 600 /tmp/e2e_key' < deploy/ssh/id_ed25519
+	MSYS_NO_PATHCONV=1 TARGET_BASE_URL= docker compose exec -T coordinator python /tmp/e2e_ssh.py $(ARGS); status=$$?; MSYS_NO_PATHCONV=1 TARGET_BASE_URL= docker compose exec -T coordinator rm -f /tmp/e2e_key /tmp/e2e_ssh.py; exit $$status
+
 down: ## Остановить стенд (данные БД сохраняются)
-	docker compose down
+	docker compose --profile observability --profile ssh-hosts down
 
 logs: ## Логи сервисов (Ctrl+C — выйти)
 	docker compose logs -f --tail=100

@@ -1,0 +1,37 @@
+# Prometheus стенда (8.04). Опрашивает координатор, агентов и node_exporter внутри сети compose.
+# Метка `worker` у агентов и их node_exporter одна и та же: по ней графики сводятся на одного агента.
+global:
+  scrape_interval: 15s
+  scrape_timeout: 10s
+  evaluation_interval: 15s
+
+rule_files:
+  - /etc/prometheus/rules/*.yml
+
+scrape_configs:
+  - job_name: prometheus
+    static_configs:
+      - targets: ["localhost:9090"]
+
+  - job_name: coordinator
+    metrics_path: /metrics
+    static_configs:
+      - targets: ["coordinator:8000"]
+
+  - job_name: agent
+    static_configs:
+      - targets: ["worker-01:9101"]
+        labels: {worker: worker-01}
+      - targets: ["worker-02:9101"]
+        labels: {worker: worker-02}
+      - targets: ["worker-03:9101"]
+        labels: {worker: worker-03}
+
+  - job_name: node
+    static_configs:
+      - targets: ["node-exporter-01:9100"]
+        labels: {worker: worker-01}
+      - targets: ["node-exporter-02:9100"]
+        labels: {worker: worker-02}
+      - targets: ["node-exporter-03:9100"]
+        labels: {worker: worker-03}
