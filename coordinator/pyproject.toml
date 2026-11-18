@@ -16,6 +16,7 @@ dependencies = [
     "redis>=8.1.0",
     "sqlalchemy[asyncio]>=2.1.6",
     "uvicorn>=0.54.0",
+    "websockets>=17.4",
     "vd-shared",
 ]
 

@@ -17,6 +17,7 @@ from coordinator.api import (
     metrics,
     servers,
     stream,
+    terminal,
     worker_admin,
     workers,
 )
@@ -113,6 +114,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     application.include_router(auth.router)
     application.include_router(jobs.router)
     application.include_router(servers.router)
+    application.include_router(terminal.router)
     application.include_router(stream.router)
     application.include_router(worker_admin.router)
     application.include_router(workers.router)

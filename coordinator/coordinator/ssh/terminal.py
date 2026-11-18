@@ -219,7 +219,11 @@ class TerminalSession:
 
     async def _pump_output(self) -> None:
         while True:
-            chunk = await self._process.stdout.read(4096)
+            try:
+                chunk = await self._process.stdout.read(4096)
+            except Exception:  # соединение оборвалось: оболочка закрыта или связь потеряна
+                ended = getattr(self._process, "exit_status", None) is not None
+                raise SessionEnded("process_exit" if ended else "connection_lost") from None
             if not chunk:
                 raise SessionEnded("process_exit")
             data = chunk if isinstance(chunk, bytes) else chunk.encode()

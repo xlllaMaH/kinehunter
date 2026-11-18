@@ -56,6 +56,8 @@ class FakeSshd:
         self.handler = handler
         self.commands: list[str] = []
         self.uploads: dict[str, bytes] = {}
+        self.shell_opened = False
+        self.shell_input: list[bytes] = []
         self.port = 0
         self._server: Any = None
 
@@ -77,6 +79,9 @@ class FakeSshd:
 
     async def _process(self, process: asyncssh.SSHServerProcess[bytes]) -> None:
         command = process.command or ""
+        if process.command is None:
+            await self._shell(process)
+            return
         self.commands.append(command)
         upload = re.search(r"cat > ('[^']*'|\S+)", command)
         if upload:
@@ -86,6 +91,19 @@ class FakeSshd:
         process.stdout.write(stdout.encode())
         process.stderr.write(stderr.encode())
         process.exit(code)
+
+    async def _shell(self, process: asyncssh.SSHServerProcess[bytes]) -> None:
+        """Оболочка-эхо: всё, что пришло, уходит обратно; `exit` и Enter закрывают её."""
+        self.shell_opened = True
+        while True:
+            data = await process.stdin.read(1024)
+            if not data:
+                break
+            self.shell_input.append(data)
+            process.stdout.write(data)
+            if data.strip() == b"exit":
+                break
+        process.exit(0)
 
     async def start(self) -> "FakeSshd":
         self._server = await asyncssh.create_server(
