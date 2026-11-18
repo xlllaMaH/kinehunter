@@ -1,7 +1,7 @@
 SHELL := bash
 .DEFAULT_GOAL := help
 
-.PHONY: help install up up-real up-obs up-real-obs check-alerts ssh-keys up-hosts down logs lint lint-py lint-front fmt test test-py test-front front-install front-build front-dev api-gen migrate seed e2e e2e2 stop-worker-02 start-worker-02 certs certs-renew
+.PHONY: help install up up-real up-obs up-real-obs check-alerts ssh-keys up-hosts e2e-ssh down logs lint lint-py lint-front fmt test test-py test-front front-install front-build front-dev api-gen migrate seed e2e e2e2 stop-worker-02 start-worker-02 certs certs-renew
 
 help: ## Показать список команд
 	@grep -E '^[a-z0-9-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  make %-16s %s\n", $$1, $$2}'
@@ -50,6 +50,11 @@ ssh-keys: ## Создать SSH-ключ координатора для дем�
 
 up-hosts: ssh-keys ## Поднять демо-хосты host-01..03 для деплоя агента по SSH (профиль ssh-hosts)
 	docker compose --profile ssh-hosts up -d --wait host-01 host-02 host-03
+
+e2e-ssh: .env ssh-keys ## Приёмка этапа 9: деплой агентов на host-01..03 и задание на них (нужны make up-hosts и CREDENTIALS_KEY в .env); ARGS=--keep оставляет серверы
+	MSYS_NO_PATHCONV=1 TARGET_BASE_URL= docker compose exec -T coordinator sh -c 'cat > /tmp/e2e_ssh.py' < scripts/e2e_ssh.py
+	MSYS_NO_PATHCONV=1 TARGET_BASE_URL= docker compose exec -T coordinator sh -c 'cat > /tmp/e2e_key && chmod 600 /tmp/e2e_key' < deploy/ssh/id_ed25519
+	MSYS_NO_PATHCONV=1 TARGET_BASE_URL= docker compose exec -T coordinator python /tmp/e2e_ssh.py $(ARGS); status=$$?; MSYS_NO_PATHCONV=1 TARGET_BASE_URL= docker compose exec -T coordinator rm -f /tmp/e2e_key /tmp/e2e_ssh.py; exit $$status
 
 down: ## Остановить стенд (данные БД сохраняются)
 	docker compose --profile observability --profile ssh-hosts down

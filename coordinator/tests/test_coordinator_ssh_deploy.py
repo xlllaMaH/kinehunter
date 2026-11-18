@@ -118,6 +118,16 @@ async def test_successful_deploy_runs_the_steps_in_order(sshd: FakeSshd) -> None
     assert lines[0] == "checking the server" and lines[-1] == "agent 1.4.2 is running"
 
 
+async def test_chained_root_commands_are_wrapped_in_one_shell(sshd: FakeSshd) -> None:
+    """`sudo a && b` даёт root только a: цепочки идут через `sudo sh -c '...'` целиком."""
+    await run_deploy(sshd)
+    for command in sshd.commands:
+        if " && " in command and "sudo" in command:
+            assert command.startswith("sudo -n sh -c "), command
+    directories = next(c for c in sshd.commands if "install -d" in c)
+    assert directories.startswith("sudo -n sh -c ") and "/etc/vd-agent" in directories
+
+
 async def test_files_land_in_the_temp_dir_and_settings_are_complete(sshd: FakeSshd) -> None:
     await run_deploy(
         sshd, spec=make_spec(DOWNLOAD_MAX_HEIGHT="144", TARGET_BASE_URL="http://mock:8101")

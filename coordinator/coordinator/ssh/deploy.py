@@ -161,11 +161,13 @@ async def _install(session: _Session, tmp: str, spec: DeploySpec) -> None:
         f'--shell "$(command -v nologin || echo /bin/false)" {unit.USER}'
     )
     await root("user", f"sh -c {q(user_command)}")
-    await root(
-        "directories",
-        f"install -d -m 0755 {unit.OPT_DIR} && install -d -m 0750 -o root -g {unit.USER} "
-        f"{unit.CONFIG_DIR} && install -d -m 0750 -o {unit.USER} -g {unit.USER} {unit.DATA_DIR}",
+    # цепочка `a && b && c` под одним sudo: без sh -c root получила бы только первая команда
+    directories = (
+        f"install -d -m 0755 {unit.OPT_DIR} && "
+        f"install -d -m 0750 -o root -g {unit.USER} {unit.CONFIG_DIR} && "
+        f"install -d -m 0750 -o {unit.USER} -g {unit.USER} {unit.DATA_DIR}"
     )
+    await root("directories", f"sh -c {q(directories)}")
 
     await say("creating a Python environment and installing hashed dependencies")
     new_venv = f"{unit.VENV_DIR}.new"
