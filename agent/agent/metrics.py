@@ -52,6 +52,28 @@ DOWNLOADS = Counter(
     registry=REGISTRY,
 )
 ACTIVE_DOWNLOADS = Gauge("vd_agent_active_downloads", "Загрузок идёт сейчас", registry=REGISTRY)
+UPLOADS = Counter(
+    "vd_agent_uploads_total",
+    "Заливки видео в S3 по итогу (uploaded, already, unrecorded, failed)",
+    ["outcome"],
+    registry=REGISTRY,
+)
+UPLOAD_BYTES = Counter(
+    "vd_agent_upload_bytes_total",
+    "Залито в S3 байт (только то, что реально отправлено; уже лежавшее не считается)",
+    registry=REGISTRY,
+)
+UPLOAD_QUEUE = Gauge(
+    "vd_agent_upload_queue",
+    "Видео ждут заливки в S3 (в очереди и в работе)",
+    registry=REGISTRY,
+)
+UPLOAD_DURATION = Histogram(
+    "vd_agent_upload_duration_seconds",
+    "Время одной заливки видео в S3 вместе с повторами",
+    buckets=(0.5, 1, 2, 5, 10, 30, 60, 120, 300, 600),
+    registry=REGISTRY,
+)
 INFO = Gauge(
     "vd_agent_info",
     "Имя агента и версия (значение всегда 1)",
@@ -85,6 +107,10 @@ def record_resources(snapshot: ResourceSnapshot | None) -> None:
 
 def set_active_downloads_source(source: Callable[[], int]) -> None:
     ACTIVE_DOWNLOADS.set_function(source)
+
+
+def set_upload_queue_source(source: Callable[[], int]) -> None:
+    UPLOAD_QUEUE.set_function(source)
 
 
 def serve_metrics(port: int, *, worker: str, version: str) -> None:

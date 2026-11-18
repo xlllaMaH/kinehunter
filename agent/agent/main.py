@@ -174,6 +174,7 @@ async def serve(
                     stop=stop,
                     delete_local=settings.delete_local_after_upload,
                 )
+                metrics.set_upload_queue_source(lambda: len(upload_queue))
                 logger.info("uploads to S3 are on (bucket %s)", settings.s3_bucket)
 
         async def recorded_resources() -> ResourceSnapshot:

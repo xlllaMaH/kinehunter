@@ -11,6 +11,7 @@ import asyncio
 import json
 import logging
 import os
+import time
 from collections.abc import Awaitable, Callable
 from contextlib import suppress
 from dataclasses import dataclass, field
@@ -18,6 +19,7 @@ from datetime import UTC, datetime
 from enum import StrEnum
 from pathlib import Path
 
+from agent import metrics
 from agent.client import CoordinatorClient, CoordinatorError, TransientError, UnauthorizedError
 from agent.registration import wait_or_stop
 from agent.s3 import S3Client
@@ -152,6 +154,8 @@ async def _attempt(ctx: UploadContext, external_id: int) -> tuple[UploadOutcome,
         # координатор такого файла не знает (задание удалено): объект в хранилище остаётся
         logger.warning("upload %d: the coordinator does not know the file", external_id)
         recorded = False
+    if not result.skipped:
+        metrics.UPLOAD_BYTES.inc(result.size)
     await asyncio.to_thread(_write_marker, ctx.storage, external_id, result, recorded=recorded)
     if ctx.delete_local and recorded:
         await asyncio.to_thread(_delete_local, ctx.storage, external_id)
@@ -162,6 +166,15 @@ async def _attempt(ctx: UploadContext, external_id: int) -> tuple[UploadOutcome,
 
 async def process_upload(ctx: UploadContext, external_id: int) -> UploadOutcome:
     """Заливает видео с повторами и паузами между ними; на остановку отвечает сразу."""
+    started = time.monotonic()
+    outcome = await _with_retries(ctx, external_id)
+    if outcome is not UploadOutcome.STOPPED:
+        metrics.UPLOADS.labels(outcome.value).inc()
+        metrics.UPLOAD_DURATION.observe(time.monotonic() - started)
+    return outcome
+
+
+async def _with_retries(ctx: UploadContext, external_id: int) -> UploadOutcome:
     outcome = UploadOutcome.FAILED
     for attempt in range(ctx.max_attempts):
         if ctx.stop.is_set():

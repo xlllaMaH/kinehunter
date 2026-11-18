@@ -28,6 +28,8 @@ def env(name: str) -> str:
 
 ADMIN_URL = os.environ.get("GARAGE_ADMIN_URL", "http://garage:3903").rstrip("/")
 TOKEN = env("GARAGE_ADMIN_TOKEN")
+# Админ-API внутри сети: системный прокси (Windows, HTTP_PROXY) тут только мешает
+_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
 
 def say(text: str) -> None:
@@ -42,7 +44,7 @@ def call(method: str, path: str, body: dict[str, Any] | None = None, ok_404: boo
         headers={"Authorization": f"Bearer {TOKEN}", "Content-Type": "application/json"},
     )
     try:
-        with urllib.request.urlopen(request, timeout=15) as response:
+        with _OPENER.open(request, timeout=15) as response:
             raw = response.read()
     except urllib.error.HTTPError as exc:
         if ok_404 and exc.code == 404:

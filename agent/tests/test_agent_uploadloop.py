@@ -258,3 +258,26 @@ async def test_download_loop_hands_completed_videos_to_the_callback() -> None:
     finally:
         module.process_download = original  # type: ignore[assignment]
     assert handed == [1]  # только скачанное; упавшее не заливается
+
+
+# --- метрики --------------------------------------------------------------------------------
+
+
+def _sample(name: str, **labels: str) -> float:
+    from agent.metrics import REGISTRY
+
+    return REGISTRY.get_sample_value(name, labels) or 0.0
+
+
+async def test_metrics_count_outcomes_and_only_sent_bytes(fake: FakeS3, tmp_path: Path) -> None:
+    make_video(tmp_path, 60, b"m" * 2000)
+    ctx = make_ctx(fake, tmp_path, FakeCoordinator())
+    before_up = _sample("vd_agent_uploads_total", outcome="uploaded")
+    before_already = _sample("vd_agent_uploads_total", outcome="already")
+    before_bytes = _sample("vd_agent_upload_bytes_total")
+    await process_upload(ctx, 60)
+    await process_upload(ctx, 60)  # второй раз видео уже лежит в хранилище
+    assert _sample("vd_agent_uploads_total", outcome="uploaded") == before_up + 1
+    assert _sample("vd_agent_uploads_total", outcome="already") == before_already + 1
+    assert _sample("vd_agent_upload_bytes_total") == before_bytes + 2000  # повтор байтов не добавил
+    assert _sample("vd_agent_upload_duration_seconds_count") >= 2
