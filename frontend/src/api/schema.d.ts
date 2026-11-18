@@ -1275,6 +1275,8 @@ export interface components {
             available: boolean;
             /** Worker */
             worker: string | null;
+            /** Thumbnail Url */
+            thumbnail_url: string | null;
             /**
              * Downloaded At
              * Format: date-time
@@ -1602,6 +1604,8 @@ export interface components {
             sha256: string;
             /** Key */
             key: string;
+            /** Thumb Key */
+            thumb_key?: string | null;
         };
         /** UserOut */
         UserOut: {

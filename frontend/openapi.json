@@ -4620,6 +4620,17 @@
             ],
             "title": "Worker"
           },
+          "thumbnail_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Thumbnail Url"
+          },
           "downloaded_at": {
             "type": "string",
             "format": "date-time",
@@ -4647,6 +4658,7 @@
           "sha256",
           "available",
           "worker",
+          "thumbnail_url",
           "downloaded_at",
           "uploaded_at"
         ],
@@ -5709,6 +5721,19 @@
             "maxLength": 512,
             "minLength": 1,
             "title": "Key"
+          },
+          "thumb_key": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 512,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Thumb Key"
           }
         },
         "additionalProperties": false,

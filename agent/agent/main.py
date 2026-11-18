@@ -173,6 +173,7 @@ async def serve(
                     storage=settings.storage_path,
                     stop=stop,
                     delete_local=settings.delete_local_after_upload,
+                    thumbnails=settings.upload_thumbnails,
                 )
                 metrics.set_upload_queue_source(lambda: len(upload_queue))
                 logger.info("uploads to S3 are on (bucket %s)", settings.s3_bucket)

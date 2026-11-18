@@ -18,6 +18,7 @@ from agent.config import AgentSettings
 from agent.downloader import existing_file
 from agent.s3 import S3Client, S3Error
 from agent.storage import item_paths
+from agent.thumbnail import THUMB_NAME, make_thumbnail
 
 logger = logging.getLogger("agent.upload")
 
@@ -40,6 +41,7 @@ class UploadResult:
     size: int
     sha256: str
     skipped: bool  # объект уже лежал в хранилище, заливка не понадобилась
+    thumb_key: str | None = None  # ключ превью, если оно есть в хранилище
 
 
 def video_key(external_id: int) -> str:
@@ -48,6 +50,10 @@ def video_key(external_id: int) -> str:
 
 def metadata_key(external_id: int) -> str:
     return f"{external_id}/metadata.json"
+
+
+def thumb_key(external_id: int) -> str:
+    return f"{external_id}/{THUMB_NAME}"
 
 
 def build_s3_client(settings: AgentSettings, http: httpx.AsyncClient) -> S3Client | None:
@@ -65,7 +71,36 @@ def build_s3_client(settings: AgentSettings, http: httpx.AsyncClient) -> S3Clien
     return S3Client(cfg, http)
 
 
-async def upload_item(s3: S3Client, root: Path, external_id: int) -> UploadResult:
+async def _ensure_thumbnail(
+    s3: S3Client, video: Path, directory: Path, external_id: int, *, refresh: bool
+) -> str | None:
+    """Превью в хранилище: уже лежит (и видео то же), иначе снимаем кадр и заливаем.
+
+    Сбой превью не ошибка заливки: возвращается None и видео остаётся без картинки.
+    """
+    key = thumb_key(external_id)
+    try:
+        if not refresh:
+            info = await s3.head(key)
+            if info is not None and info.size > 0:
+                return key
+        temp = directory / f"{THUMB_NAME}.part"
+        try:
+            if not await make_thumbnail(video, temp):
+                return None
+            data = await asyncio.to_thread(temp.read_bytes)
+        finally:
+            await asyncio.to_thread(temp.unlink, True)
+        await s3.put_bytes(key, data, "image/jpeg")
+    except S3Error as exc:
+        logger.warning("thumbnail of %d was not uploaded: %s", external_id, exc)
+        return None
+    return key
+
+
+async def upload_item(
+    s3: S3Client, root: Path, external_id: int, *, thumbnails: bool = True
+) -> UploadResult:
     paths = item_paths(root, external_id)
     local = await asyncio.to_thread(existing_file, paths)
     if local is None:
@@ -89,4 +124,11 @@ async def upload_item(s3: S3Client, root: Path, external_id: int) -> UploadResul
         await s3.put_bytes(metadata_key(external_id), meta, "application/json")
     except S3Error as exc:
         raise UploadError(f"{external_id}: {exc}") from exc
-    return UploadResult(key=key, size=local.size, sha256=local.sha256, skipped=skipped)
+    thumb = None
+    if thumbnails:
+        thumb = await _ensure_thumbnail(
+            s3, paths.video, paths.directory, external_id, refresh=not skipped
+        )
+    return UploadResult(
+        key=key, size=local.size, sha256=local.sha256, skipped=skipped, thumb_key=thumb
+    )

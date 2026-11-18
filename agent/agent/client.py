@@ -243,7 +243,9 @@ class CoordinatorClient:
         request = QueuedDownloadsRequest(idempotency_key=self.new_key(), limit=limit)
         return await self._agent_post("downloads/queued", request, QueuedDownloadsResponse)
 
-    async def upload_done(self, external_id: int, key: str, size: int, sha256: str) -> OkResponse:
+    async def upload_done(
+        self, external_id: int, key: str, size: int, sha256: str, *, thumb_key: str | None = None
+    ) -> OkResponse:
         """Сообщает, что видео залито в S3 (11.05); повтор безвреден."""
         request = UploadDoneRequest(
             idempotency_key=self.new_key(),
@@ -251,6 +253,7 @@ class CoordinatorClient:
             key=key,
             size=size,
             sha256=sha256,
+            thumb_key=thumb_key,
         )
         return await self._agent_post("uploads/done", request, OkResponse)
 

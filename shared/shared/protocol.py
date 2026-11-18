@@ -258,6 +258,8 @@ class UploadDoneRequest(AgentRequest):
     size: Annotated[int, Field(ge=0)]
     sha256: Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
     key: Annotated[CleanLine, Field(min_length=1, max_length=512)]
+    # Ключ превью (кадр JPEG рядом с видео); None: превью нет (нет ffmpeg или не снялось)
+    thumb_key: Annotated[CleanLine, Field(min_length=1, max_length=512)] | None = None
 
 
 # --- complete / fail ------------------------------------------------------------------------

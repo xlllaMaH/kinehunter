@@ -4,6 +4,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import timedelta
 from enum import StrEnum
+from typing import Any
 
 from shared.statuses import DownloadStatus, ItemStatus
 from sqlalchemy import and_, func, or_, select, update
@@ -168,7 +169,13 @@ async def done(
 
 
 async def mark_uploaded(
-    session: AsyncSession, *, external_id: int, size: int, sha256: str, key: str
+    session: AsyncSession,
+    *,
+    external_id: int,
+    size: int,
+    sha256: str,
+    key: str,
+    thumb_key: str | None = None,
 ) -> int:
     """Отмечает, что видео залито в S3: `s3_key` и `uploaded_at` у всех файлов с этими байтами.
 
@@ -182,10 +189,13 @@ async def mark_uploaded(
         .join(Item, Item.id == Download.item_id)
         .where(Item.external_id == external_id)
     )
+    values: dict[str, Any] = {"s3_key": key, "uploaded_at": func.now()}
+    if thumb_key is not None:  # повтор без превью не стирает уже записанное
+        values["thumb_key"] = thumb_key
     result = await session.execute(
         update(File)
         .where(File.download_id.in_(matching), File.sha256 == sha256, File.size == size)
-        .values(s3_key=key, uploaded_at=func.now())
+        .values(values)
         .execution_options(synchronize_session=False)
     )
     return int(result.rowcount)  # type: ignore[attr-defined]

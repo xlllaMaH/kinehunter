@@ -42,6 +42,7 @@ MOCK = "http://mock-origin:8001"
 GARAGE = "http://garage:3900"
 PROXY = "https://proxy:8443"
 CA_FILE = "/certs/agent-ca.crt"
+JPEG_MAGIC = bytes([0xFF, 0xD8, 0xFF])
 RANGE = (0, 999)
 TIMEOUT_S = 900.0
 OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
@@ -142,7 +143,8 @@ async def main() -> int:
             rows = (
                 await session.execute(
                     text(
-                        "SELECT i.external_id, f.size, f.sha256, f.s3_key, f.uploaded_at, mm.title "
+                        "SELECT i.external_id, f.size, f.sha256, f.s3_key, f.uploaded_at, "
+                        "mm.title "
                         "FROM files f JOIN downloads d ON d.id=f.download_id "
                         "JOIN items i ON i.id=d.item_id "
                         "LEFT JOIN media_metadata mm ON mm.item_id=i.id WHERE i.job_id=:j "
@@ -155,7 +157,22 @@ async def main() -> int:
         if not rows:
             problems.append("no downloaded videos")
 
-        clips = 0
+        # Ключ превью у видео: одно видео бывает скачано в нескольких заданиях (в том числе агентом
+        # без ffmpeg или старой версии), и превью записано хотя бы у одной из этих записей
+        async with factory() as session:
+            thumb_of = {
+                r.external_id: r.thumb_key
+                for r in (
+                    await session.execute(
+                        text(
+                            "SELECT DISTINCT i.external_id, f.thumb_key FROM files f "
+                            "JOIN downloads d ON d.id=f.download_id JOIN items i ON i.id=d.item_id "
+                            "WHERE f.thumb_key IS NOT NULL"
+                        )
+                    )
+                )
+            }
+        clips = thumbs = 0
         for row in rows:
             truth = json.loads(get(f"{MOCK}/_admin/expected/{row.external_id}")[1])
             if (row.size, row.sha256) != (truth["size"], truth["sha256"]):
@@ -171,7 +188,21 @@ async def main() -> int:
                 clips += 1
                 if body[4:8] != b"ftyp":
                     problems.append(f"{row.external_id}: a real clip is not an mp4 in S3")
-        logger.info("bytes verified: %d videos, %d of them real mp4 clips", len(rows), clips)
+                # превью: ключ в базе (хотя бы у одной записи видео) и настоящий JPEG в хранилище
+                thumb_key = thumb_of.get(row.external_id)
+                if thumb_key != f"{row.external_id}/thumb.jpg":
+                    problems.append(f"{row.external_id}: a real clip has no thumbnail key")
+                else:
+                    t_status, t_body, _ = get(GARAGE + presign_get(cfg, thumb_key, expires=300))
+                    if t_status != 200 or t_body[:3] != JPEG_MAGIC:
+                        problems.append(f"{row.external_id}: the thumbnail in S3 is not a JPEG")
+                    else:
+                        thumbs += 1
+            elif row.external_id in thumb_of:
+                problems.append(f"{row.external_id}: random bytes must not have a thumbnail")
+        logger.info(
+            "bytes verified: %d videos, %d real mp4 clips, %d thumbnails", len(rows), clips, thumbs
+        )
         if rows and clips == 0:
             problems.append("no real mp4 clips among the videos (MOCK_REAL_CLIP_RATIO is 0?)")
 
@@ -195,6 +226,7 @@ async def main() -> int:
                 )
             ).scalars()
             expected_keys = {f"{e}/{n}" for e in known for n in ("video.mp4", "metadata.json")}
+            expected_keys |= set(thumb_of.values())
         if mine != expected_keys:
             problems.append(f"objects in the bucket differ: {len(mine)} vs {len(expected_keys)}")
 

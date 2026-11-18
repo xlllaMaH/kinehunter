@@ -363,3 +363,15 @@ async def test_upload_done_needs_the_agent_token(api: Api) -> None:
     worker_id, _ = await register(api, "up-auth")
     response = await upload_done(api, worker_id, {})
     assert response.status_code in {401, 403}
+
+
+async def test_upload_done_records_the_thumbnail_and_a_repeat_without_it_keeps_it(api: Api) -> None:
+    worker_id, headers = await register(api, "up-thumb")
+    item_id, _ = await make_item(api)
+    download_id = await completed_download(api, worker_id, headers, item_id)
+    assert (await upload_done(api, worker_id, headers, thumb_key="42/thumb.jpg")).status_code == 200
+    query = "SELECT thumb_key FROM files WHERE download_id = :d"
+    assert (await sql(api, query, d=download_id))[0][0] == "42/thumb.jpg"
+    # повтор без превью (например, ffmpeg пропал) не стирает записанное
+    assert (await upload_done(api, worker_id, headers)).status_code == 200
+    assert (await sql(api, query, d=download_id))[0][0] == "42/thumb.jpg"

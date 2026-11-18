@@ -1,8 +1,9 @@
 """Каталог скачанных видео для страницы «Загрузки» (11.08): поиск и выбор одного видео.
 
 Одна строка на видео (`external_id`): если оно скачано в нескольких заданиях, берётся файл, который
-уже залит в хранилище, а среди равных самый свежий. «Доступно» значит «залито в S3»
-(`files.uploaded_at`): смотреть можно только такое. Читает только базу, хранилище не трогает.
+уже залит в хранилище, среди таких тот, у которого есть превью, а среди равных самый свежий.
+«Доступно» значит «залито в S3» (`files.uploaded_at`): смотреть можно только такое.
+Читает только базу, хранилище не трогает.
 """
 
 from dataclasses import dataclass
@@ -23,6 +24,7 @@ class MediaRow:
     size: int
     sha256: str
     s3_key: str | None
+    thumb_key: str | None
     uploaded_at: datetime | None
     downloaded_at: datetime
     worker_name: str | None
@@ -41,6 +43,7 @@ def _latest(external_id: int | None = None) -> Any:
             File.size.label("size"),
             File.sha256.label("sha256"),
             File.s3_key.label("s3_key"),
+            File.thumb_key.label("thumb_key"),
             File.uploaded_at.label("uploaded_at"),
             File.created_at.label("downloaded_at"),
             Worker.name.label("worker_name"),
@@ -51,7 +54,12 @@ def _latest(external_id: int | None = None) -> Any:
         .outerjoin(MediaMetadata, MediaMetadata.item_id == Item.id)
         .outerjoin(Worker, Worker.id == File.worker_id)
         .ext(distinct_on(Item.external_id))
-        .order_by(Item.external_id, File.uploaded_at.is_not(None).desc(), File.created_at.desc())
+        .order_by(
+            Item.external_id,
+            File.uploaded_at.is_not(None).desc(),
+            File.thumb_key.is_not(None).desc(),  # строка с превью лучше свежей без него
+            File.created_at.desc(),
+        )
     )
     if external_id is not None:
         stmt = stmt.where(Item.external_id == external_id)

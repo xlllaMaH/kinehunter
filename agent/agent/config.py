@@ -54,6 +54,8 @@ class AgentSettings(BaseSettings):
     # Удалять ли видео с тома агента после проверенной заливки (место на агенте освобождается,
     # смотреть видео можно только из хранилища). По умолчанию выключено.
     delete_local_after_upload: bool = False
+    # Снимать кадр-превью (ffmpeg) и заливать рядом с видео; без ffmpeg превью просто не будет
+    upload_thumbnails: bool = True
     upload_workers: int = Field(default=2, ge=1, le=16)
     # Как часто сканер тома ищет готовые видео без заливки (секунды)
     upload_rescan_s: float = Field(default=300.0, gt=0)

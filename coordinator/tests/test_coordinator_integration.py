@@ -48,7 +48,7 @@ def table_names(url: str) -> set[str]:
 
 def test_migration_on_a_clean_database_creates_every_model_table(migrated: Stack) -> None:
     assert table_names(migrated.database_url) == {*Base.metadata.tables, "alembic_version"}
-    assert query(migrated.database_url, "SELECT version_num FROM alembic_version") == [("0005",)]
+    assert query(migrated.database_url, "SELECT version_num FROM alembic_version") == [("0006",)]
 
 
 def test_migrations_and_models_have_no_drift(migrated: Stack) -> None:

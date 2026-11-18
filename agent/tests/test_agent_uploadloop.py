@@ -28,10 +28,14 @@ class FakeCoordinator:
 
     def __init__(self) -> None:
         self.calls: list[tuple[int, str, int, str]] = []
+        self.thumb_keys: list[str | None] = []
         self.errors: list[Exception] = []
 
-    async def upload_done(self, external_id: int, key: str, size: int, sha256: str) -> object:
+    async def upload_done(
+        self, external_id: int, key: str, size: int, sha256: str, *, thumb_key: str | None = None
+    ) -> object:
         self.calls.append((external_id, key, size, sha256))
+        self.thumb_keys.append(thumb_key)
         if self.errors:
             raise self.errors.pop(0)
         return object()
@@ -204,12 +208,12 @@ def test_scanner_finds_ready_videos_without_a_marker(fake: FakeS3, tmp_path: Pat
     # уже залитое: метка с тем же sha256
     sha = make_video(tmp_path, 23, b"w" * 100)
     (item_paths(tmp_path, 23).directory / UPLOADED_NAME).write_text(
-        json.dumps({"sha256": sha}), encoding="utf-8"
+        json.dumps({"sha256": sha, "v": 2}), encoding="utf-8"
     )
     # метка от другого файла (видео скачали заново): снова в очередь
     make_video(tmp_path, 24, b"new" * 100)
     (item_paths(tmp_path, 24).directory / UPLOADED_NAME).write_text(
-        json.dumps({"sha256": "0" * 64}), encoding="utf-8"
+        json.dumps({"sha256": "0" * 64, "v": 2}), encoding="utf-8"
     )
     assert scan_unuploaded(tmp_path) == [20, 24, 1_000_021]
 
@@ -301,7 +305,100 @@ async def test_a_404_that_goes_away_is_a_race_not_an_unknown_file(
 def test_scanner_rechecks_files_the_coordinator_did_not_know(tmp_path: Path) -> None:
     sha = make_video(tmp_path, 71, b"u" * 100)
     marker = item_paths(tmp_path, 71).directory / UPLOADED_NAME
-    marker.write_text(json.dumps({"sha256": sha, "recorded": False}), encoding="utf-8")
+    marker.write_text(json.dumps({"sha256": sha, "recorded": False, "v": 2}), encoding="utf-8")
     assert scan_unuploaded(tmp_path) == [71]
+    marker.write_text(json.dumps({"sha256": sha, "recorded": True, "v": 2}), encoding="utf-8")
+    assert scan_unuploaded(tmp_path) == []
+
+
+# --- превью (11.14) -------------------------------------------------------------------------
+
+JPEG = b"\xff\xd8\xff\xe0" + b"jpeg-body" * 20
+
+
+@pytest.fixture
+def thumbs(monkeypatch: pytest.MonkeyPatch) -> list[Path]:
+    """Подменяет съёмку кадра: пишет «JPEG» вместо ffmpeg. Список: из каких видео снимали."""
+    import agent.uploader as uploader
+
+    taken: list[Path] = []
+
+    async def fake_thumbnail(video: Path, out: Path, **_: object) -> bool:
+        taken.append(video)
+        await asyncio.to_thread(out.write_bytes, JPEG)
+        return True
+
+    monkeypatch.setattr(uploader, "make_thumbnail", fake_thumbnail)
+    return taken
+
+
+async def test_thumbnail_is_uploaded_and_reported(
+    fake: FakeS3, tmp_path: Path, thumbs: list[Path]
+) -> None:
+    make_video(tmp_path, 80, b"t" * 2000)
+    coordinator = FakeCoordinator()
+    ctx = make_ctx(fake, tmp_path, coordinator)
+    assert await process_upload(ctx, 80) is UploadOutcome.UPLOADED
+    assert fake.objects["80/thumb.jpg"][0] == JPEG
+    assert coordinator.thumb_keys == ["80/thumb.jpg"]
+    marker = json.loads((item_paths(tmp_path, 80).directory / UPLOADED_NAME).read_text("utf-8"))
+    assert marker["thumb"] == "80/thumb.jpg" and marker["v"] == 2
+    assert not (item_paths(tmp_path, 80).directory / "thumb.jpg.part").exists()  # временный убран
+
+
+async def test_no_second_thumbnail_for_the_same_video(
+    fake: FakeS3, tmp_path: Path, thumbs: list[Path]
+) -> None:
+    make_video(tmp_path, 81, b"u" * 2000)
+    ctx = make_ctx(fake, tmp_path, FakeCoordinator())
+    await process_upload(ctx, 81)
+    await process_upload(ctx, 81)  # видео и превью уже лежат в хранилище
+    assert len(thumbs) == 1
+
+
+async def test_a_failed_thumbnail_does_not_fail_the_upload(
+    fake: FakeS3, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import agent.uploader as uploader
+
+    async def no_frame(video: Path, out: Path, **_: object) -> bool:
+        return False  # нет ffmpeg или файл не mp4
+
+    monkeypatch.setattr(uploader, "make_thumbnail", no_frame)
+    make_video(tmp_path, 82, b"v" * 1500)
+    coordinator = FakeCoordinator()
+    ctx = make_ctx(fake, tmp_path, coordinator)
+    assert await process_upload(ctx, 82) is UploadOutcome.UPLOADED
+    assert "82/thumb.jpg" not in fake.objects
+    assert coordinator.thumb_keys == [None]
+    marker = json.loads((item_paths(tmp_path, 82).directory / UPLOADED_NAME).read_text("utf-8"))
+    assert marker["thumb"] is None and marker["v"] == 2  # не пробуем снова на каждом проходе
+
+
+async def test_thumbnails_can_be_turned_off(
+    fake: FakeS3, tmp_path: Path, thumbs: list[Path]
+) -> None:
+    make_video(tmp_path, 83, b"w" * 1500)
+    coordinator = FakeCoordinator()
+    ctx = make_ctx(fake, tmp_path, coordinator, thumbnails=False)
+    assert await process_upload(ctx, 83) is UploadOutcome.UPLOADED
+    assert not thumbs and coordinator.thumb_keys == [None]
+
+
+async def test_a_video_uploaded_before_thumbnails_gets_one_without_resending_the_video(
+    fake: FakeS3, tmp_path: Path, thumbs: list[Path]
+) -> None:
+    sha = make_video(tmp_path, 84, b"x" * 2500)
+    # состояние «до превью»: видео в хранилище, метка старой версии (без v)
+    plain = make_ctx(fake, tmp_path, FakeCoordinator(), thumbnails=False)
+    await process_upload(plain, 84)
+    marker = item_paths(tmp_path, 84).directory / UPLOADED_NAME
     marker.write_text(json.dumps({"sha256": sha, "recorded": True}), encoding="utf-8")
+    assert scan_unuploaded(tmp_path) == [84]  # сканер ставит его в очередь за превью
+    fake.requests.clear()
+    coordinator = FakeCoordinator()
+    ctx = make_ctx(fake, tmp_path, coordinator)
+    assert await process_upload(ctx, 84) is UploadOutcome.ALREADY
+    assert not [r for r in fake.requests if r[1] == "84/video.mp4" and r[0] != "HEAD"]
+    assert coordinator.thumb_keys == ["84/thumb.jpg"]
     assert scan_unuploaded(tmp_path) == []

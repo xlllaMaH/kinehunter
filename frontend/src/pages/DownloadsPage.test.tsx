@@ -17,6 +17,7 @@ const video = (id: number, over: Record<string, unknown> = {}) => ({
   sha256: "a".repeat(64),
   available: true,
   worker: "worker-01",
+  thumbnail_url: `/s3/videos/${id}/thumb.jpg?X-Amz-Signature=t${id}`,
   downloaded_at: "2026-11-18T10:00:00Z",
   uploaded_at: "2026-11-18T10:01:00Z",
   ...over,
@@ -24,7 +25,7 @@ const video = (id: number, over: Record<string, unknown> = {}) => ({
 
 function setup(
   roles: string[] = ["viewer"],
-  rows = [video(5), video(9, { title: null, available: false, uploaded_at: null, worker: null })],
+  rows = [video(5), video(9, { title: null, available: false, uploaded_at: null, worker: null, thumbnail_url: null })],
   playResponse: () => Response = () => json({ url: "/s3/videos/5/video.mp4?X-Amz-Signature=abc", mime: "video/mp4", expires_in: 3600 }),
 ) {
   return mockFetch(async (req) => {
@@ -144,5 +145,35 @@ describe("страница «Загрузки»", () => {
     setup(["viewer"], []);
     renderWithProviders(<App />, "/downloads");
     expect(await screen.findByText(/Скачанных видео пока нет/)).toBeInTheDocument();
+  });
+
+  it("в карточке показывается превью, у видео без превью значок", async () => {
+    setup(["viewer"], [video(5), video(7, { thumbnail_url: null })]);
+    renderWithProviders(<App />, "/downloads");
+    await screen.findByText("Урок 5");
+    const img = within(document.querySelector('[data-video="5"]') as HTMLElement).getByRole("img");
+    expect(img).toHaveAttribute("src", "/s3/videos/5/thumb.jpg?X-Amz-Signature=t5");
+    expect(img).toHaveAttribute("loading", "lazy");
+    const bare = document.querySelector('[data-video="7"]') as HTMLElement;
+    expect(within(bare).queryByRole("img")).not.toBeInTheDocument();
+    expect(within(bare).getByTestId("preview-placeholder")).toBeInTheDocument();
+  });
+
+  it("если превью не загрузилось, остаётся значок", async () => {
+    setup(["viewer"], [video(5)]);
+    renderWithProviders(<App />, "/downloads");
+    await screen.findByText("Урок 5");
+    const card = document.querySelector('[data-video="5"]') as HTMLElement;
+    card.querySelector("img")!.dispatchEvent(new Event("error"));
+    expect(await within(card).findByTestId("preview-placeholder")).toBeInTheDocument();
+  });
+
+  it("клик по превью открывает плеер, у недоступного видео превью не кнопка", async () => {
+    setup();
+    renderWithProviders(<App />, "/downloads");
+    await screen.findByText("Урок 5");
+    await userEvent.setup().click(screen.getByRole("button", { name: "Смотреть: Урок 5" }));
+    expect(await screen.findByTestId("player")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Смотреть: Видео 9" })).not.toBeInTheDocument();
   });
 });

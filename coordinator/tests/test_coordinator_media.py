@@ -44,6 +44,7 @@ async def add_video(
     uploaded: bool = True,
     worker: int | None = None,
     sha: str = SHA,
+    thumb: bool = False,
 ) -> None:
     """Скачанное видео: элемент, метаданные, загрузка и файл (залитый в S3 или только на томе)."""
     item_id = int(
@@ -77,13 +78,14 @@ async def add_video(
     )
     await sql(
         api,
-        "INSERT INTO files (download_id, worker_id, path, size, sha256, s3_key, uploaded_at) "
-        "VALUES (:d, :w, :p, 1000, :h, :k, CASE WHEN :u THEN now() END)",
+        "INSERT INTO files (download_id, worker_id, path, size, sha256, s3_key, thumb_key, "
+        "uploaded_at) VALUES (:d, :w, :p, 1000, :h, :k, :t, CASE WHEN :u THEN now() END)",
         d=download_id,
         w=worker,
         p=f"{external_id}/video.mp4",
         h=sha,
         k=f"{external_id}/video.mp4" if uploaded else None,
+        t=f"{external_id}/thumb.jpg" if thumb else None,
         u=uploaded,
     )
 
@@ -276,3 +278,65 @@ async def test_any_role_may_search_and_play(api: Api, role: str) -> None:
     await sign_in(api, f"media-{role}", ("viewer",) if role == "viewer" else (role,))
     assert (await api.client.get("/api/media", params={"q": "Для всех"})).status_code == 200
     assert (await api.client.get(f"/api/media/{9_950_001 + len(role)}/play")).status_code == 200
+
+
+# --- превью (11.14) -------------------------------------------------------------------------
+
+
+async def test_thumbnail_url_is_a_relative_signed_link_for_available_videos(api: Api) -> None:
+    job = await make_job(api)
+    await add_video(api, job, 9_960_001, "Thumb with", thumb=True)
+    await add_video(api, job, 9_960_002, "Thumb without", thumb=False)
+    items = {i["external_id"]: i for i in (await search(api, q="Thumb"))["items"]}  # type: ignore[attr-defined]
+    url = items[9_960_001]["thumbnail_url"]
+    parts = urlsplit(url)
+    assert parts.scheme == "" and parts.path == "/s3/videos/9960001/thumb.jpg"
+    assert "X-Amz-Signature" in parts.query and "read-secret" not in url
+    assert items[9_960_002]["thumbnail_url"] is None
+
+
+async def test_no_thumbnail_link_for_a_video_that_is_not_in_the_storage(api: Api) -> None:
+    job = await make_job(api)
+    await add_video(api, job, 9_961_001, "Unavailable thumb", uploaded=False, thumb=True)
+    page = await search(api, q="Unavailable thumb", available="false")
+    assert page["items"][0]["thumbnail_url"] is None  # type: ignore[index]
+
+
+async def test_thumbnail_link_does_not_change_between_refreshes(api: Api) -> None:
+    job = await make_job(api)
+    await add_video(api, job, 9_962_001, "Stable thumb", thumb=True)
+    first = (await search(api, q="Stable thumb"))["items"][0]["thumbnail_url"]  # type: ignore[index]
+    second = (await search(api, q="Stable thumb"))["items"][0]["thumbnail_url"]  # type: ignore[index]
+    assert first == second  # иначе страница перезагружала бы картинки при каждом обновлении
+
+
+def test_thumbnail_link_is_stable_within_a_window_and_valid_long_enough() -> None:
+    from datetime import UTC, datetime, timedelta
+
+    from coordinator.api.media import THUMB_TTL_S, THUMB_WINDOW_S, thumbnail_url
+    from coordinator.config import Settings
+
+    settings = Settings(
+        _env_file=None,  # type: ignore[call-arg]
+        database_url="postgresql+asyncpg://u:p@h/d",  # type: ignore[arg-type]
+        s3_endpoint="http://garage:3900",
+        s3_read_key_id="GKread",
+        s3_read_secret="read-secret",  # type: ignore[arg-type]
+    )
+    start = datetime(2026, 11, 18, 12, 0, tzinfo=UTC)
+    a = thumbnail_url(settings, "1/thumb.jpg", start + timedelta(seconds=5))
+    b = thumbnail_url(settings, "1/thumb.jpg", start + timedelta(seconds=THUMB_WINDOW_S - 1))
+    c = thumbnail_url(settings, "1/thumb.jpg", start + timedelta(seconds=THUMB_WINDOW_S + 1))
+    assert a == b and a != c
+    assert THUMB_TTL_S - THUMB_WINDOW_S > 3600  # в конце окна ссылка живёт ещё больше часа
+    assert thumbnail_url(settings, None) is None
+
+
+async def test_the_row_with_a_thumbnail_wins_over_a_newer_one_without(api: Api) -> None:
+    # одно видео скачано в двух заданиях; в более свежем файле превью нет (агент без ffmpeg)
+    first, second = await make_job(api), await make_job(api)
+    await add_video(api, first, 9_963_001, "Thumb pref", thumb=True)
+    await add_video(api, second, 9_963_001, "Thumb pref", thumb=False)
+    page = await search(api, q="Thumb pref")
+    assert page["total"] == 1
+    assert page["items"][0]["thumbnail_url"] is not None  # type: ignore[index]

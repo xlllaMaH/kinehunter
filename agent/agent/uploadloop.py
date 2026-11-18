@@ -29,6 +29,9 @@ from agent.uploader import UploadError, UploadResult, upload_item, video_key
 logger = logging.getLogger("agent.upload")
 
 UPLOADED_NAME = "uploaded.json"
+# Версия метки: 2 добавила превью. Метки старее перепроверяются, чтобы снять превью у видео,
+# которые были залиты раньше (повторная заливка видео не нужна: оно уже лежит в хранилище)
+MARKER_VERSION = 2
 MAX_ATTEMPTS = 5
 BACKOFF_BASE_S = 5.0
 BACKOFF_MAX_S = 120.0
@@ -74,6 +77,7 @@ class UploadContext:
     storage: Path
     stop: asyncio.Event
     delete_local: bool = False
+    thumbnails: bool = True
     max_attempts: int = MAX_ATTEMPTS
     backoff_s: float = BACKOFF_BASE_S
     pause: Callable[[asyncio.Event, float], Awaitable[bool]] = wait_or_stop
@@ -110,6 +114,7 @@ def scan_unuploaded(root: Path) -> list[int]:
                 marker is None
                 or marker.get("sha256") != metadata.get("sha256")
                 or marker.get("recorded") is False
+                or marker.get("v") != MARKER_VERSION
             ):
                 found.append(int(directory.name))
     return found
@@ -123,6 +128,8 @@ def _write_marker(root: Path, external_id: int, result: UploadResult, *, recorde
         "sha256": result.sha256,
         "uploaded_at": datetime.now(UTC).isoformat(),
         "recorded": recorded,
+        "thumb": result.thumb_key,
+        "v": MARKER_VERSION,
     }
     temp = path.with_name(path.name + ".tmp")
     temp.write_text(json.dumps(payload), encoding="utf-8")
@@ -149,13 +156,15 @@ async def _attempt(
     неизвестным координатору (например, задание удалено).
     """
     try:
-        result = await upload_item(ctx.s3, ctx.storage, external_id)
+        result = await upload_item(ctx.s3, ctx.storage, external_id, thumbnails=ctx.thumbnails)
     except UploadError as exc:
         logger.warning("upload %d failed: %s", external_id, exc)
         return UploadOutcome.FAILED, exc.retryable
     recorded = True
     try:
-        await ctx.client.upload_done(external_id, result.key, result.size, result.sha256)
+        await ctx.client.upload_done(
+            external_id, result.key, result.size, result.sha256, thumb_key=result.thumb_key
+        )
     except (TransientError, UnauthorizedError) as exc:
         logger.warning("upload %d: could not report to the coordinator: %s", external_id, exc)
         return UploadOutcome.FAILED, True

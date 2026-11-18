@@ -273,6 +273,8 @@ class File(Model):
     # Ключ видео в бакете S3 и время подтверждённой заливки; NULL: файл только на томе агента
     s3_key: Mapped[str | None] = mapped_column(Text)
     uploaded_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # Ключ превью (кадр JPEG) в том же бакете; NULL: превью нет
+    thumb_key: Mapped[str | None] = mapped_column(Text)
 
 
 class Worker(Model):

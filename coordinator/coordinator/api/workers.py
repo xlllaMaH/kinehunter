@@ -366,6 +366,7 @@ async def finish_upload(
         size=body.size,
         sha256=body.sha256,
         key=body.key,
+        thumb_key=body.thumb_key,
     )
     if marked == 0:
         raise ApiError(404, "unknown_file", "no such file in the database")

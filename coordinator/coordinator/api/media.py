@@ -5,6 +5,7 @@
 nginx (`/s3/`). Смотреть может любая роль (viewer и выше); выдача ссылки пишется в аудит.
 """
 
+from datetime import UTC, datetime
 from typing import Annotated
 
 from fastapi import APIRouter, Query, Request
@@ -23,7 +24,22 @@ PUBLIC_PREFIX = "/s3"
 VIDEO_MIME = "video/mp4"
 
 
-def _out(row: media_repo.MediaRow) -> MediaOut:
+# Ссылки на превью подписываются «округлённым вниз» временем: в пределах окна они одинаковы и
+# браузер берёт картинку из кэша, а не грузит её заново при каждом обновлении списка
+THUMB_WINDOW_S = 1800
+THUMB_TTL_S = 3 * 3600  # даже в конце окна ссылка живёт ещё больше двух часов
+
+
+def thumbnail_url(settings: Settings, key: str | None, now: datetime | None = None) -> str | None:
+    cfg = settings.s3
+    if cfg is None or key is None:
+        return None
+    moment = (now or datetime.now(UTC)).timestamp()
+    window = datetime.fromtimestamp(moment - moment % THUMB_WINDOW_S, UTC)
+    return PUBLIC_PREFIX + presign_get(cfg, key, expires=THUMB_TTL_S, now=window)
+
+
+def _out(row: media_repo.MediaRow, settings: Settings) -> MediaOut:
     return MediaOut(
         external_id=row.external_id,
         title=row.title,
@@ -31,6 +47,7 @@ def _out(row: media_repo.MediaRow) -> MediaOut:
         sha256=row.sha256,
         available=row.available,
         worker=row.worker_name,
+        thumbnail_url=thumbnail_url(settings, row.thumb_key if row.available else None),
         downloaded_at=row.downloaded_at,
         uploaded_at=row.uploaded_at,
     )
@@ -38,6 +55,7 @@ def _out(row: media_repo.MediaRow) -> MediaOut:
 
 @router.get("", dependencies=[RequireViewer], response_model=MediaPage)
 async def list_media(
+    request: Request,
     session: SessionDep,
     q: Annotated[str | None, Query(max_length=200, description="название или id")] = None,
     available: Annotated[bool, Query(description="только доступные для просмотра")] = True,
@@ -48,15 +66,18 @@ async def list_media(
     rows, total = await media_repo.search(
         session, query=q, available_only=available, limit=limit, offset=offset
     )
-    return MediaPage(items=[_out(r) for r in rows], total=total, limit=limit, offset=offset)
+    settings: Settings = request.app.state.settings
+    return MediaPage(
+        items=[_out(r, settings) for r in rows], total=total, limit=limit, offset=offset
+    )
 
 
 @router.get("/{external_id}", dependencies=[RequireViewer], response_model=MediaOut)
-async def get_media(external_id: int, session: SessionDep) -> MediaOut:
+async def get_media(external_id: int, request: Request, session: SessionDep) -> MediaOut:
     row = await media_repo.get(session, external_id)
     if row is None:
         raise ApiError(404, "media_not_found", f"video {external_id} was not downloaded")
-    return _out(row)
+    return _out(row, request.app.state.settings)
 
 
 @router.get("/{external_id}/play", dependencies=[RequireViewer], response_model=MediaPlayOut)

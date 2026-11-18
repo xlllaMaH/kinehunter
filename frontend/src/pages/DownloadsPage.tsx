@@ -1,5 +1,6 @@
 import {
   Badge,
+  Box,
   Button,
   Card,
   Group,
@@ -11,6 +12,7 @@ import {
   TextInput,
   Title,
   Tooltip,
+  UnstyledButton,
 } from "@mantine/core";
 import { useDebouncedValue } from "@mantine/hooks";
 import { useState } from "react";
@@ -20,10 +22,60 @@ import { PlayerModal } from "../media/PlayerModal";
 import { EMPTY_MEDIA_FILTERS, MEDIA_PAGE_SIZE, useMedia } from "../media/queries";
 import type { MediaFilters, MediaOut } from "../media/queries";
 
+// Запасная картинка: значок «играть» на спокойном фоне (нет превью или оно не загрузилось)
+function PreviewPlaceholder() {
+  return (
+    <Box
+      data-testid="preview-placeholder"
+      style={{
+        width: "100%",
+        aspectRatio: "16 / 9",
+        display: "grid",
+        placeItems: "center",
+        background: "var(--mantine-color-default-hover)",
+        color: "var(--mantine-color-dimmed)",
+      }}
+    >
+      <svg width="40" height="40" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+        <circle cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="1.5" />
+        <path d="M10 8.5v7l6-3.5-6-3.5z" fill="currentColor" />
+      </svg>
+    </Box>
+  );
+}
+
+function Preview({ video, title }: { video: MediaOut; title: string }) {
+  // Если картинка не загрузилась (ссылка устарела, файла нет), остаётся значок
+  const [broken, setBroken] = useState(false);
+  if (!video.thumbnail_url || broken) return <PreviewPlaceholder />;
+  return (
+    <img
+      src={video.thumbnail_url}
+      alt={`Превью: ${title}`}
+      loading="lazy"
+      onError={() => setBroken(true)}
+      style={{ width: "100%", aspectRatio: "16 / 9", objectFit: "cover", display: "block" }}
+    />
+  );
+}
+
 function VideoCard({ video, onPlay }: { video: MediaOut; onPlay: (video: MediaOut) => void }) {
   const title = video.title ?? `Видео ${video.external_id}`;
   return (
     <Card withBorder padding="md" data-video={video.external_id} opacity={video.available ? 1 : 0.65}>
+      <Card.Section mb="sm">
+        {video.available ? (
+          <UnstyledButton
+            onClick={() => onPlay(video)}
+            aria-label={`Смотреть: ${title}`}
+            style={{ display: "block", width: "100%" }}
+          >
+            <Preview video={video} title={title} />
+          </UnstyledButton>
+        ) : (
+          <Preview video={video} title={title} />
+        )}
+      </Card.Section>
       <Stack gap="xs" h="100%" justify="space-between">
         <Stack gap={4}>
           <Group justify="space-between" wrap="nowrap" align="flex-start">
