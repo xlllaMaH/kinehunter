@@ -23,7 +23,15 @@ logger = logging.getLogger("agent.upload")
 
 
 class UploadError(Exception):
-    """Видео не удалось залить: файла нет, он повреждён или хранилище отказало."""
+    """Видео не удалось залить: файла нет, он повреждён или хранилище отказало.
+
+    `retryable=False`: повтор ничего не изменит (локального файла нет или он не совпал с
+    metadata.json); хранилище, наоборот, может ответить при следующей попытке.
+    """
+
+    def __init__(self, message: str, *, retryable: bool = True) -> None:
+        super().__init__(message)
+        self.retryable = retryable
 
 
 @dataclass(frozen=True)
@@ -61,7 +69,9 @@ async def upload_item(s3: S3Client, root: Path, external_id: int) -> UploadResul
     paths = item_paths(root, external_id)
     local = await asyncio.to_thread(existing_file, paths)
     if local is None:
-        raise UploadError(f"{external_id}: the local file is missing or does not match metadata")
+        raise UploadError(
+            f"{external_id}: the local file is missing or does not match metadata", retryable=False
+        )
     key = video_key(external_id)
     try:
         info = await s3.head(key)

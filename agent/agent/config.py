@@ -51,6 +51,12 @@ class AgentSettings(BaseSettings):
     s3_access_key_id: str = ""
     s3_secret: SecretStr | None = None
     s3_sign_host: str = ""
+    # Удалять ли видео с тома агента после проверенной заливки (место на агенте освобождается,
+    # смотреть видео можно только из хранилища). По умолчанию выключено.
+    delete_local_after_upload: bool = False
+    upload_workers: int = Field(default=2, ge=1, le=16)
+    # Как часто сканер тома ищет готовые видео без заливки (секунды)
+    upload_rescan_s: float = Field(default=300.0, gt=0)
     log_level: str = "INFO"
 
     @field_validator("worker_name")

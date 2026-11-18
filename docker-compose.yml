@@ -27,6 +27,14 @@ x-agent-env: &agent-env
   MIN_FREE_SPACE_MB: ${MIN_FREE_SPACE_MB:-100}
   # Сколько места (МБ) агент считает своим под файлы; 0 = без лимита (весь диск тома)
   STORAGE_LIMIT_MB: ${STORAGE_LIMIT_MB:-0}
+  # Заливка готовых видео в S3 (этап 11). Включается, только если задан адрес: `make up-storage`
+  # ставит AGENT_S3_ENDPOINT. Без профиля storage адрес пуст и агенты Garage не ищут.
+  S3_ENDPOINT: ${AGENT_S3_ENDPOINT:-}
+  S3_BUCKET: ${S3_BUCKET:-videos}
+  S3_ACCESS_KEY_ID: ${S3_AGENT_KEY_ID:-}
+  S3_SECRET: ${S3_AGENT_SECRET:-}
+  # Удалять видео с тома агента после проверенной заливки (по умолчанию нет)
+  DELETE_LOCAL_AFTER_UPLOAD: ${DELETE_LOCAL_AFTER_UPLOAD:-false}
 
 services:
   postgres:

@@ -1,0 +1,260 @@
+"""Очередь и цикл заливки (11.05): повторы, метка, удаление локальной копии, сканер тома."""
+
+import asyncio
+import json
+from pathlib import Path
+
+import httpx
+import pytest
+from agent.client import CoordinatorError, TransientError
+from agent.downloadloop import download_loop
+from agent.s3 import S3Client
+from agent.storage import item_paths
+from agent.uploadloop import (
+    UPLOADED_NAME,
+    UploadContext,
+    UploadOutcome,
+    UploadQueue,
+    process_upload,
+    rescan_loop,
+    scan_unuploaded,
+    upload_loop,
+)
+from fake_s3 import CFG, FakeS3, make_video
+
+
+class FakeCoordinator:
+    """Только upload_done: помнит вызовы и может отвечать ошибками по очереди."""
+
+    def __init__(self) -> None:
+        self.calls: list[tuple[int, str, int, str]] = []
+        self.errors: list[Exception] = []
+
+    async def upload_done(self, external_id: int, key: str, size: int, sha256: str) -> object:
+        self.calls.append((external_id, key, size, sha256))
+        if self.errors:
+            raise self.errors.pop(0)
+        return object()
+
+
+async def no_pause(stop: asyncio.Event, seconds: float) -> bool:
+    return not stop.is_set()
+
+
+def make_ctx(
+    fake: FakeS3, tmp_path: Path, coordinator: FakeCoordinator, **over: object
+) -> UploadContext:
+    s3 = S3Client(
+        CFG,
+        httpx.AsyncClient(transport=httpx.MockTransport(fake.handle)),
+        part_size=1000,
+        backoff_s=0,
+    )
+    return UploadContext(
+        client=coordinator,  # type: ignore[arg-type]
+        s3=s3,
+        storage=tmp_path,
+        stop=asyncio.Event(),
+        pause=no_pause,
+        **over,  # type: ignore[arg-type]
+    )
+
+
+@pytest.fixture
+def fake() -> FakeS3:
+    return FakeS3()
+
+
+async def test_upload_reports_to_the_coordinator_and_writes_the_marker(
+    fake: FakeS3, tmp_path: Path
+) -> None:
+    sha = make_video(tmp_path, 42, b"v" * 2500)
+    coordinator = FakeCoordinator()
+    ctx = make_ctx(fake, tmp_path, coordinator)
+    assert await process_upload(ctx, 42) is UploadOutcome.UPLOADED
+    assert coordinator.calls == [(42, "42/video.mp4", 2500, sha)]
+    marker = json.loads((item_paths(tmp_path, 42).directory / UPLOADED_NAME).read_text("utf-8"))
+    assert marker["sha256"] == sha and marker["recorded"] is True
+    # локальная копия остаётся: удаление выключено по умолчанию
+    assert item_paths(tmp_path, 42).video.exists()
+
+
+async def test_second_pass_finds_the_video_in_s3_and_does_not_resend(
+    fake: FakeS3, tmp_path: Path
+) -> None:
+    make_video(tmp_path, 1, b"a" * 3000)
+    ctx = make_ctx(fake, tmp_path, FakeCoordinator())
+    await process_upload(ctx, 1)
+    fake.requests.clear()
+    assert await process_upload(ctx, 1) is UploadOutcome.ALREADY
+    assert not [r for r in fake.requests if r[1] == "1/video.mp4" and r[0] != "HEAD"]
+
+
+async def test_local_copy_is_deleted_only_when_asked(fake: FakeS3, tmp_path: Path) -> None:
+    make_video(tmp_path, 2, b"b" * 1200)
+    ctx = make_ctx(fake, tmp_path, FakeCoordinator(), delete_local=True)
+    assert await process_upload(ctx, 2) is UploadOutcome.UPLOADED
+    assert not item_paths(tmp_path, 2).directory.exists()  # файлы и пустой каталог убраны
+    assert fake.objects["2/video.mp4"][0] == b"b" * 1200  # в хранилище остался
+
+
+async def test_nothing_is_deleted_if_the_coordinator_did_not_confirm(
+    fake: FakeS3, tmp_path: Path
+) -> None:
+    make_video(tmp_path, 3, b"c" * 1200)
+    coordinator = FakeCoordinator()
+    coordinator.errors = [TransientError("down")] * 10
+    ctx = make_ctx(fake, tmp_path, coordinator, delete_local=True, max_attempts=3)
+    assert await process_upload(ctx, 3) is UploadOutcome.FAILED
+    assert item_paths(tmp_path, 3).video.exists()
+    assert not (item_paths(tmp_path, 3).directory / UPLOADED_NAME).exists()  # метки нет
+    assert len(coordinator.calls) == 3  # три попытки, потом ждёт сканер
+
+
+async def test_a_transient_failure_is_retried_until_it_works(fake: FakeS3, tmp_path: Path) -> None:
+    make_video(tmp_path, 4, b"d" * 1500)
+    fake.fail_next = [503] * 9  # три попытки клиента S3 на каждый из двух запросов: сначала сбой
+    coordinator = FakeCoordinator()
+    ctx = make_ctx(fake, tmp_path, coordinator, max_attempts=5)
+    assert await process_upload(ctx, 4) is UploadOutcome.UPLOADED
+    assert len(coordinator.calls) == 1
+
+
+async def test_a_coordinator_that_does_not_know_the_file_keeps_the_local_copy(
+    fake: FakeS3, tmp_path: Path
+) -> None:
+    make_video(tmp_path, 5, b"e" * 1200)
+    coordinator = FakeCoordinator()
+    coordinator.errors = [CoordinatorError(404, "unknown_file", "no such file")]
+    ctx = make_ctx(fake, tmp_path, coordinator, delete_local=True)
+    assert await process_upload(ctx, 5) is UploadOutcome.UNRECORDED
+    assert item_paths(tmp_path, 5).video.exists()  # не удаляем: координатор о файле не знает
+    marker = json.loads((item_paths(tmp_path, 5).directory / UPLOADED_NAME).read_text("utf-8"))
+    assert marker["recorded"] is False
+
+
+async def test_a_refusal_is_not_retried(fake: FakeS3, tmp_path: Path) -> None:
+    make_video(tmp_path, 6, b"f" * 1200)
+    coordinator = FakeCoordinator()
+    coordinator.errors = [CoordinatorError(409, "other", "no")] * 5
+    ctx = make_ctx(fake, tmp_path, coordinator)
+    assert await process_upload(ctx, 6) is UploadOutcome.FAILED
+    assert len(coordinator.calls) == 1
+
+
+async def test_a_missing_local_file_is_not_retried(fake: FakeS3, tmp_path: Path) -> None:
+    coordinator = FakeCoordinator()
+    ctx = make_ctx(fake, tmp_path, coordinator)
+    assert await process_upload(ctx, 99) is UploadOutcome.FAILED
+    assert not coordinator.calls and not fake.requests
+
+
+async def test_stop_interrupts_the_retries(fake: FakeS3, tmp_path: Path) -> None:
+    make_video(tmp_path, 7, b"g" * 1200)
+    coordinator = FakeCoordinator()
+    coordinator.errors = [TransientError("down")] * 10
+    ctx = make_ctx(fake, tmp_path, coordinator, max_attempts=5)
+
+    async def stopping_pause(stop: asyncio.Event, seconds: float) -> bool:
+        stop.set()
+        return False
+
+    ctx.pause = stopping_pause
+    assert await process_upload(ctx, 7) is UploadOutcome.STOPPED
+
+
+# --- очередь, цикл и сканер -----------------------------------------------------------------
+
+
+async def test_queue_does_not_hold_a_video_twice() -> None:
+    queue = UploadQueue()
+    assert queue.add(1) is True and queue.add(1) is False
+    assert len(queue) == 1
+    assert await queue.get() == 1
+    queue.done(1)
+    assert queue.add(1) is True  # после обработки можно поставить снова
+
+
+async def test_loop_uploads_queued_videos_and_stops(fake: FakeS3, tmp_path: Path) -> None:
+    for external_id in (10, 11, 12):
+        make_video(tmp_path, external_id, bytes([external_id]) * 1500)
+    coordinator = FakeCoordinator()
+    ctx = make_ctx(fake, tmp_path, coordinator)
+    queue = UploadQueue()
+    for external_id in (10, 11, 12):
+        queue.add(external_id)
+    worker = asyncio.create_task(upload_loop(ctx, queue))
+    for _ in range(200):
+        if len(coordinator.calls) == 3:
+            break
+        await asyncio.sleep(0.01)
+    ctx.stop.set()
+    await asyncio.wait_for(worker, 2)
+    assert sorted(call[0] for call in coordinator.calls) == [10, 11, 12]
+
+
+def test_scanner_finds_ready_videos_without_a_marker(fake: FakeS3, tmp_path: Path) -> None:
+    make_video(tmp_path, 20, b"x" * 100)
+    make_video(tmp_path, 1_000_021, b"y" * 100)  # другой каталог верхнего уровня
+    # скачивание не дописало metadata.json: не готово
+    unfinished = item_paths(tmp_path, 22)
+    unfinished.directory.mkdir(parents=True)
+    unfinished.video.write_bytes(b"z")
+    # уже залитое: метка с тем же sha256
+    sha = make_video(tmp_path, 23, b"w" * 100)
+    (item_paths(tmp_path, 23).directory / UPLOADED_NAME).write_text(
+        json.dumps({"sha256": sha}), encoding="utf-8"
+    )
+    # метка от другого файла (видео скачали заново): снова в очередь
+    make_video(tmp_path, 24, b"new" * 100)
+    (item_paths(tmp_path, 24).directory / UPLOADED_NAME).write_text(
+        json.dumps({"sha256": "0" * 64}), encoding="utf-8"
+    )
+    assert scan_unuploaded(tmp_path) == [20, 24, 1_000_021]
+
+
+def test_scanner_tolerates_an_empty_or_missing_storage(tmp_path: Path) -> None:
+    assert scan_unuploaded(tmp_path) == []
+    assert scan_unuploaded(tmp_path / "nope") == []
+
+
+async def test_rescan_queues_pending_videos(tmp_path: Path) -> None:
+    make_video(tmp_path, 30, b"s" * 100)
+    queue = UploadQueue()
+    stop = asyncio.Event()
+    task = asyncio.create_task(rescan_loop(tmp_path, queue, stop, interval_s=60))
+    for _ in range(100):
+        if len(queue):
+            break
+        await asyncio.sleep(0.01)
+    stop.set()
+    await asyncio.wait_for(task, 2)
+    assert await queue.get() == 30
+
+
+async def test_download_loop_hands_completed_videos_to_the_callback() -> None:
+    import agent.downloadloop as module
+    from agent.downloader import DownloadContext, DownloadOutcome
+    from agent.downloadq import DownloadJob, DownloadQueue
+
+    handed: list[int] = []
+
+    async def fake_process(ctx: object, job: DownloadJob) -> DownloadOutcome:
+        return DownloadOutcome.COMPLETED if job.external_id != 2 else DownloadOutcome.FAILED
+
+    original = module.process_download
+    module.process_download = fake_process  # type: ignore[assignment]
+    try:
+        queue = DownloadQueue()
+        stop = asyncio.Event()
+        ctx = DownloadContext.__new__(DownloadContext)
+        ctx.stop = stop  # type: ignore[misc]
+        for item_id, external_id in ((1, 1), (2, 2)):
+            await queue.put(DownloadJob(item_id=item_id, external_id=external_id, manifest_url="m"))
+        worker = asyncio.create_task(download_loop(ctx, queue, on_completed=handed.append))
+        await asyncio.wait_for(queue.join(), 2)
+        stop.set()
+        await asyncio.wait_for(worker, 2)
+    finally:
+        module.process_download = original  # type: ignore[assignment]
+    assert handed == [1]  # только скачанное; упавшее не заливается
