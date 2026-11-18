@@ -293,6 +293,7 @@ def test_env_with_s3_carries_endpoint_key_and_the_signed_host() -> None:
     assert lines["S3_ACCESS_KEY_ID"] == S3.access_key
     assert lines["S3_SECRET"] == S3.secret_key
     assert lines["S3_BUCKET"] == "videos"
+    assert lines["DELETE_LOCAL_AFTER_UPLOAD"] == "true"  # видео стирается с сервера после заливки
 
 
 def test_s3_secret_is_not_in_the_repr() -> None:
@@ -325,3 +326,16 @@ def test_s3_values_with_odd_characters_are_refused(over: dict[str, str]) -> None
     )
     with pytest.raises(unit.SettingsError):
         unit.render_env(unit.AgentEnv(enrollment_key="abcdefgh1234", s3=bad, **BASE_ENV))  # type: ignore[arg-type]
+
+
+def test_the_server_copy_can_be_kept() -> None:
+    kept = unit.S3Env(
+        endpoint=S3.endpoint,
+        bucket=S3.bucket,
+        access_key=S3.access_key,
+        secret_key=S3.secret_key,
+        sign_host=S3.sign_host,
+        delete_local=False,
+    )
+    text = unit.render_env(unit.AgentEnv(enrollment_key="abcdefgh1234", s3=kept, **BASE_ENV))  # type: ignore[arg-type]
+    assert "DELETE_LOCAL_AFTER_UPLOAD=false" in text

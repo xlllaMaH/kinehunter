@@ -67,6 +67,8 @@ class S3Env:
     secret_key: str = field(repr=False)
     region: str = "garage"
     sign_host: str = ""  # какой Host подписывать (garage:3900)
+    # Удалять видео с сервера после проверенной заливки (11.21): место на сервере освобождается
+    delete_local: bool = True
 
 
 @dataclass(frozen=True)
@@ -129,6 +131,7 @@ def _render_s3(s3: S3Env | None) -> dict[str, str]:
         "S3_REGION": s3.region,
         "S3_ACCESS_KEY_ID": s3.access_key,
         "S3_SECRET": s3.secret_key,
+        "DELETE_LOCAL_AFTER_UPLOAD": "true" if s3.delete_local else "false",
     }
     if s3.sign_host:
         values["S3_SIGN_HOST"] = s3.sign_host

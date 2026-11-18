@@ -478,3 +478,37 @@ async def test_the_poster_is_removed_with_the_local_copy(fake: FakeS3, tmp_path:
     ctx = make_ctx(fake, tmp_path, FakeCoordinator(), delete_local=True)
     await process_upload(ctx, 94)
     assert not item_paths(tmp_path, 94).directory.exists()
+
+
+# --- остатки от времён, когда удаление копий было выключено (11.21) -------------------------
+
+
+async def test_leftovers_are_queued_checked_in_the_storage_and_removed(
+    fake: FakeS3, tmp_path: Path
+) -> None:
+    make_video(tmp_path, 95, b"l" * 2000)
+    # залито, пока удаление было выключено: в хранилище есть, на томе осталось, метка стоит
+    await process_upload(make_ctx(fake, tmp_path, FakeCoordinator()), 95)
+    assert item_paths(tmp_path, 95).video.exists()
+    assert scan_unuploaded(tmp_path) == []  # обычный проход его не трогает
+    assert scan_unuploaded(tmp_path, leftovers=True) == [95]  # при включённом удалении да
+    fake.requests.clear()
+    ctx = make_ctx(fake, tmp_path, FakeCoordinator(), delete_local=True)
+    assert await process_upload(ctx, 95) is UploadOutcome.ALREADY
+    assert not item_paths(tmp_path, 95).directory.exists()  # локальная копия стёрта
+    assert not [
+        r for r in fake.requests if r[1] == "95/video.mp4" and r[0] != "HEAD"
+    ]  # без повторной отправки
+    assert scan_unuploaded(tmp_path, leftovers=True) == []
+
+
+async def test_a_leftover_is_kept_if_the_storage_does_not_have_it(
+    fake: FakeS3, tmp_path: Path
+) -> None:
+    make_video(tmp_path, 96, b"m" * 2000)
+    await process_upload(make_ctx(fake, tmp_path, FakeCoordinator()), 96)
+    fake.objects.clear()  # хранилище потеряло данные: локальная копия единственная
+    ctx = make_ctx(fake, tmp_path, FakeCoordinator(), delete_local=True)
+    # видео перезаливается из локальной копии и только потом стирается: копия не пропадает
+    assert await process_upload(ctx, 96) is UploadOutcome.UPLOADED
+    assert fake.objects["96/video.mp4"][0] == b"m" * 2000

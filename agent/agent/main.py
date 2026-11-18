@@ -216,6 +216,7 @@ async def serve(
                             upload_queue,
                             stop,
                             interval_s=settings.upload_rescan_s,
+                            leftovers=settings.delete_local_after_upload,
                         )
                     )
                 group.create_task(

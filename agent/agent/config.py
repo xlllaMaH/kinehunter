@@ -51,9 +51,10 @@ class AgentSettings(BaseSettings):
     s3_access_key_id: str = ""
     s3_secret: SecretStr | None = None
     s3_sign_host: str = ""
-    # Удалять ли видео с тома агента после проверенной заливки (место на агенте освобождается,
-    # смотреть видео можно только из хранилища). По умолчанию выключено.
-    delete_local_after_upload: bool = False
+    # Удалять ли видео с тома агента после проверенной заливки и записи у координатора: место на
+    # агенте освобождается, единственная копия остаётся в хранилище. Работает только вместе с
+    # заливкой (без S3_ENDPOINT ничего не удаляется). По умолчанию включено (решение 2026-11-18).
+    delete_local_after_upload: bool = True
     # Снимать кадр-превью (ffmpeg) и заливать рядом с видео; без ffmpeg превью просто не будет
     upload_thumbnails: bool = True
     upload_workers: int = Field(default=2, ge=1, le=16)

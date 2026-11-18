@@ -17,6 +17,7 @@ from contextlib import suppress
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from enum import StrEnum
+from functools import partial
 from pathlib import Path
 
 from agent import metrics
@@ -96,8 +97,13 @@ def _read_json(path: Path) -> dict[str, object] | None:
     return data if isinstance(data, dict) else None
 
 
-def scan_unuploaded(root: Path) -> list[int]:
-    """Номера готовых видео, которых нет в хранилище: нет метки или метка от другого файла."""
+def scan_unuploaded(root: Path, *, leftovers: bool = False) -> list[int]:
+    """Номера готовых видео, которых нет в хранилище: нет метки или метка от другого файла.
+
+    С `leftovers` (включено удаление локальных копий) сюда попадают и уже залитые видео, чья копия
+    ещё лежит на томе (залиты, пока удаление было выключено): заливка проверит их в хранилище
+    (`HEAD`, повторно ничего не отправляется) и сотрёт локальную копию.
+    """
     found: list[int] = []
     if not root.is_dir():
         return found
@@ -110,7 +116,7 @@ def scan_unuploaded(root: Path) -> list[int]:
                 continue  # скачивание не дописало metadata.json: файл ещё не готов
             marker = _read_json(directory / UPLOADED_NAME)
             # метка «координатор не знает файл» перепроверяется: это могла быть гонка с done
-            if (
+            if leftovers or (
                 marker is None
                 or marker.get("sha256") != metadata.get("sha256")
                 or marker.get("recorded") is False
@@ -240,11 +246,16 @@ async def upload_loop(ctx: UploadContext, queue: UploadQueue) -> None:
 
 
 async def rescan_loop(
-    root: Path, queue: UploadQueue, stop: asyncio.Event, *, interval_s: float
+    root: Path,
+    queue: UploadQueue,
+    stop: asyncio.Event,
+    *,
+    interval_s: float,
+    leftovers: bool = False,
 ) -> None:
     """Сразу и затем периодически ставит в очередь готовые видео, которых нет в хранилище."""
     while not stop.is_set():
-        pending = await asyncio.to_thread(scan_unuploaded, root)
+        pending = await asyncio.to_thread(partial(scan_unuploaded, root, leftovers=leftovers))
         added = sum(queue.add(external_id) for external_id in pending)
         if added:
             logger.info("%d video(s) wait for the upload to S3", added)
