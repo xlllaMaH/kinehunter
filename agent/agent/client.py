@@ -36,6 +36,7 @@ from shared.protocol import (
     RegisterRequest,
     RegisterResponse,
     ResourceSnapshot,
+    UploadDoneRequest,
 )
 
 from shared import logs
@@ -241,6 +242,17 @@ class CoordinatorClient:
         """Видео без хозяина, которые координатор готов отдать этому агенту (5.16a)."""
         request = QueuedDownloadsRequest(idempotency_key=self.new_key(), limit=limit)
         return await self._agent_post("downloads/queued", request, QueuedDownloadsResponse)
+
+    async def upload_done(self, external_id: int, key: str, size: int, sha256: str) -> OkResponse:
+        """Сообщает, что видео залито в S3 (11.05); повтор безвреден."""
+        request = UploadDoneRequest(
+            idempotency_key=self.new_key(),
+            external_id=external_id,
+            key=key,
+            size=size,
+            sha256=sha256,
+        )
+        return await self._agent_post("uploads/done", request, OkResponse)
 
     async def download_done(
         self, download_id: int, path: str, size: int, sha256: str

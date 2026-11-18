@@ -167,6 +167,30 @@ async def done(
     return DoneOutcome.COMPLETED
 
 
+async def mark_uploaded(
+    session: AsyncSession, *, external_id: int, size: int, sha256: str, key: str
+) -> int:
+    """Отмечает, что видео залито в S3: `s3_key` и `uploaded_at` у всех файлов с этими байтами.
+
+    Файл определяется id видео и sha256, а не загрузкой: агент после перезапуска знает только
+    то, что лежит на томе. Одно и то же видео, скачанное в разных заданиях, лежит в S3 одним
+    объектом, поэтому отмечаются все такие файлы. Повтор безвреден. Возвращает число файлов
+    (0: такого файла в базе нет, например задание удалено).
+    """
+    matching = (
+        select(Download.id)
+        .join(Item, Item.id == Download.item_id)
+        .where(Item.external_id == external_id)
+    )
+    result = await session.execute(
+        update(File)
+        .where(File.download_id.in_(matching), File.sha256 == sha256, File.size == size)
+        .values(s3_key=key, uploaded_at=func.now())
+        .execution_options(synchronize_session=False)
+    )
+    return int(result.rowcount)  # type: ignore[attr-defined]
+
+
 async def item_context(session: AsyncSession, download_id: int) -> tuple[int, int] | None:
     """(job_id, external_id) элемента загрузки: для записи в журнал событий."""
     row = (

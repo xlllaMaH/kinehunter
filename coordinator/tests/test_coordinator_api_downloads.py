@@ -280,3 +280,86 @@ async def test_both_routes_need_the_token_of_the_same_agent(api: Api, route: str
         0
     ] == 0
     assert other_id != worker_id and headers != other_headers
+
+
+# --- uploads/done (11.07) -------------------------------------------------------------------
+
+
+async def completed_download(
+    api: Api, worker_id: int, headers: dict[str, str], item_id: int
+) -> int:
+    download_id = (await claim(api, worker_id, headers, item_id)).json()["download_id"]
+    assert (await done(api, worker_id, headers, download_id)).status_code == 200
+    return int(download_id)
+
+
+async def upload_done(api: Api, worker_id: int, headers: dict[str, str], **over):  # type: ignore[no-untyped-def]
+    body = {
+        "idempotency_key": fresh_key(),
+        "external_id": 42,
+        "key": "42/video.mp4",
+        "size": 1234,
+        "sha256": SHA,
+    } | over
+    return await api.client.post(
+        f"/api/workers/{worker_id}/uploads/done", json=body, headers=headers
+    )
+
+
+async def test_an_uploaded_file_gets_its_s3_key_and_time(api: Api) -> None:
+    worker_id, headers = await register(api, "up-ok")
+    item_id, _ = await make_item(api)
+    download_id = await completed_download(api, worker_id, headers, item_id)
+    assert (
+        await sql(
+            api, "SELECT s3_key, uploaded_at FROM files WHERE download_id = :d", d=download_id
+        )
+    )[0] == (None, None)
+    response = await upload_done(api, worker_id, headers)
+    assert response.status_code == 200
+    key, at = (
+        await sql(
+            api, "SELECT s3_key, uploaded_at FROM files WHERE download_id = :d", d=download_id
+        )
+    )[0]
+    assert key == "42/video.mp4" and at is not None
+
+
+async def test_upload_done_is_idempotent(api: Api) -> None:
+    worker_id, headers = await register(api, "up-repeat")
+    item_id, _ = await make_item(api)
+    await completed_download(api, worker_id, headers, item_id)
+    assert (await upload_done(api, worker_id, headers)).status_code == 200
+    assert (await upload_done(api, worker_id, headers)).status_code == 200
+
+
+async def test_the_same_video_from_two_jobs_is_marked_in_both(api: Api) -> None:
+    worker_id, headers = await register(api, "up-two-jobs")
+    first, _ = await make_item(api)
+    second, _ = await make_item(api)
+    await completed_download(api, worker_id, headers, first)
+    await completed_download(api, worker_id, headers, second)
+    assert (await upload_done(api, worker_id, headers)).status_code == 200
+    rows = await sql(api, "SELECT count(*) FROM files WHERE s3_key = '42/video.mp4'")
+    assert rows[0][0] >= 2
+
+
+async def test_upload_of_an_unknown_file_is_404(api: Api) -> None:
+    worker_id, headers = await register(api, "up-unknown")
+    response = await upload_done(api, worker_id, headers, external_id=777_777_777)
+    assert response.status_code == 404 and response.json()["code"] == "unknown_file"
+
+
+async def test_other_bytes_do_not_match_the_file(api: Api) -> None:
+    worker_id, headers = await register(api, "up-mismatch")
+    item_id, _ = await make_item(api)
+    await completed_download(api, worker_id, headers, item_id)
+    for over in ({"sha256": "b" * 64}, {"size": 1}):
+        response = await upload_done(api, worker_id, headers, **over)
+        assert response.status_code == 404
+
+
+async def test_upload_done_needs_the_agent_token(api: Api) -> None:
+    worker_id, _ = await register(api, "up-auth")
+    response = await upload_done(api, worker_id, {})
+    assert response.status_code in {401, 403}

@@ -24,6 +24,7 @@ from shared.protocol import (
     QueuedDownloadsResponse,
     RegisterRequest,
     RegisterResponse,
+    UploadDoneRequest,
 )
 from shared.statuses import WorkerStatus
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -344,6 +345,31 @@ async def claim_download(
             raise ApiError(404, "unknown_item", "no such item")
         case _:
             raise ApiError(409, "not_downloadable", "the item has no file to download")
+
+
+@agent_router.post("/{worker_id}/uploads/done", response_model=OkResponse)
+async def finish_upload(
+    body: UploadDoneRequest, session: SessionDep, worker: CurrentWorker
+) -> OkResponse:
+    """Агент залил видео в S3: файлы с этим id и sha256 становятся доступны для просмотра."""
+    marked = await downloads.mark_uploaded(
+        session,
+        external_id=body.external_id,
+        size=body.size,
+        sha256=body.sha256,
+        key=body.key,
+    )
+    if marked == 0:
+        raise ApiError(404, "unknown_file", "no such file in the database")
+    await events.record(
+        session,
+        operation="upload.done",
+        result=OperationResult.SUCCESS,
+        external_id=body.external_id,
+        worker_id=worker.id,
+        details={"key": body.key, "size": body.size, "sha256": body.sha256, "files": marked},
+    )
+    return OkResponse()
 
 
 @agent_router.post("/{worker_id}/downloads/done", response_model=OkResponse)

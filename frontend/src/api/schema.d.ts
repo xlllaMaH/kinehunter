@@ -727,6 +727,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/workers/{worker_id}/uploads/done": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Finish Upload
+         * @description Агент залил видео в S3: файлы с этим id и sha256 становятся доступны для просмотра.
+         */
+        post: operations["finish_upload_api_workers__worker_id__uploads_done_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/workers/{worker_id}/downloads/done": {
         parameters: {
             query?: never;
@@ -1461,6 +1481,22 @@ export interface components {
         TrustHostKeyRequest: {
             /** Fingerprint */
             fingerprint: string;
+        };
+        /**
+         * UploadDoneRequest
+         * @description Агент залил видео в S3 (11.05). Файл определяется id видео и sha256, как лежит на томе.
+         */
+        UploadDoneRequest: {
+            /** Idempotency Key */
+            idempotency_key: string;
+            /** External Id */
+            external_id: number;
+            /** Size */
+            size: number;
+            /** Sha256 */
+            sha256: string;
+            /** Key */
+            key: string;
         };
         /** UserOut */
         UserOut: {
@@ -2895,6 +2931,43 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["DownloadClaimResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    finish_upload_api_workers__worker_id__uploads_done_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path: {
+                worker_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UploadDoneRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OkResponse"];
                 };
             };
             /** @description Validation Error */

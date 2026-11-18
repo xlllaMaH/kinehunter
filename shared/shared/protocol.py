@@ -251,6 +251,15 @@ class DownloadDoneRequest(AgentRequest):
     sha256: Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
 
 
+class UploadDoneRequest(AgentRequest):
+    """Агент залил видео в S3 (11.05). Файл определяется id видео и sha256, как лежит на томе."""
+
+    external_id: Annotated[int, Field(ge=0)]
+    size: Annotated[int, Field(ge=0)]
+    sha256: Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
+    key: Annotated[CleanLine, Field(min_length=1, max_length=512)]
+
+
 # --- complete / fail ------------------------------------------------------------------------
 
 
@@ -288,6 +297,7 @@ __all__ = [
     "RegisterRequest",
     "RegisterResponse",
     "ResourceSnapshot",
+    "UploadDoneRequest",
     "clean_line",
     "clean_text",
 ]

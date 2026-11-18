@@ -2779,6 +2779,75 @@
         }
       }
     },
+    "/api/workers/{worker_id}/uploads/done": {
+      "post": {
+        "tags": [
+          "workers"
+        ],
+        "summary": "Finish Upload",
+        "description": "Агент залил видео в S3: файлы с этим id и sha256 становятся доступны для просмотра.",
+        "operationId": "finish_upload_api_workers__worker_id__uploads_done_post",
+        "parameters": [
+          {
+            "name": "worker_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Worker Id"
+            }
+          },
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UploadDoneRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OkResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/workers/{worker_id}/downloads/done": {
       "post": {
         "tags": [
@@ -5259,6 +5328,49 @@
           "fingerprint"
         ],
         "title": "TrustHostKeyRequest"
+      },
+      "UploadDoneRequest": {
+        "properties": {
+          "idempotency_key": {
+            "type": "string",
+            "maxLength": 64,
+            "minLength": 1,
+            "pattern": "^[A-Za-z0-9._:-]+$",
+            "title": "Idempotency Key"
+          },
+          "external_id": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "External Id"
+          },
+          "size": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Size"
+          },
+          "sha256": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Sha256"
+          },
+          "key": {
+            "type": "string",
+            "maxLength": 512,
+            "minLength": 1,
+            "title": "Key"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "idempotency_key",
+          "external_id",
+          "size",
+          "sha256",
+          "key"
+        ],
+        "title": "UploadDoneRequest",
+        "description": "Агент залил видео в S3 (11.05). Файл определяется id видео и sha256, как лежит на томе."
       },
       "UserOut": {
         "properties": {
