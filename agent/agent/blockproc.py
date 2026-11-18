@@ -23,6 +23,7 @@ from enum import StrEnum
 from shared.protocol import ChunkLease, ItemResult
 from shared.statuses import ItemStatus
 
+from agent import metrics
 from agent.buffer import FLUSH_COUNT, FLUSH_SECONDS, ChunkLostError, ResultBuffer
 from agent.checker import Verdict, classify_manifest, give_up
 from agent.client import CoordinatorClient, CoordinatorError, TransientError, UnauthorizedError
@@ -86,6 +87,7 @@ async def _fetch(ctx: BlockContext, url: str) -> tuple[TargetResponse | None, Ve
             return response, verdict
         if attempt + 1 == ctx.max_attempts:
             break
+        metrics.RETRIES.labels("id").inc()
         delay = verdict.retry_after_s if verdict.retry_after_s is not None else ctx.backoff(attempt)
         if verdict.status is ItemStatus.RATE_LIMITED:
             ctx.limiter.pause_for(delay)
@@ -99,6 +101,7 @@ async def check_id(ctx: BlockContext, external_id: int) -> ItemResult:
     manifest_url = f"{ctx.base_url}/{external_id}/master.m3u8"
     _, verdict = await _fetch(ctx, manifest_url)
     assert verdict is not None
+    metrics.IDS_CHECKED.labels(verdict.status.value).inc()
     http_status = verdict.http_status if 100 <= verdict.http_status <= 599 else None
     if verdict.status is not ItemStatus.FOUND:
         return ItemResult(
@@ -137,6 +140,8 @@ async def _fetch_page(ctx: BlockContext, url: str) -> tuple[TargetResponse | Non
         retryable = response is None or response.status == 429 or response.status >= 500
         if not retryable:
             break
+        if attempt + 1 != ctx.max_attempts:
+            metrics.RETRIES.labels("page").inc()
         if attempt + 1 == ctx.max_attempts or await ctx.pause(ctx.stop, ctx.backoff(attempt)):
             return None, None
     assert response is not None

@@ -347,6 +347,115 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/servers": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Servers */
+        get: operations["list_servers_api_servers_get"];
+        put?: never;
+        /**
+         * Create Server
+         * @description Добавляет сервер. Доступ шифруется ключом CREDENTIALS_KEY и больше не показывается.
+         */
+        post: operations["create_server_api_servers_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/servers/{server_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Server */
+        get: operations["get_server_api_servers__server_id__get"];
+        put?: never;
+        post?: never;
+        /**
+         * Delete Server
+         * @description Забывает сервер и его доступ. Установленный агент на машине остаётся работать.
+         */
+        delete: operations["delete_server_api_servers__server_id__delete"];
+        options?: never;
+        head?: never;
+        /**
+         * Patch Server
+         * @description Меняет адрес, пользователя, потоки, настройки агента или доступ. Смена адреса или порта
+         *     сбрасывает подтверждённый отпечаток: это другая машина, её нужно подтвердить заново.
+         */
+        patch: operations["patch_server_api_servers__server_id__patch"];
+        trace?: never;
+    };
+    "/api/servers/{server_id}/check": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Check Server
+         * @description Показывает отпечаток хоста (если он не подтверждён) или проверяет соединение и требования.
+         *     Результат (в том числе ошибка входа) в самом сервере: статус, `last_error`, `check_info`.
+         */
+        post: operations["check_server_api_servers__server_id__check_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/servers/{server_id}/trust-host-key": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Trust Host Key
+         * @description Человек подтверждает отпечаток, который увидел в интерфейсе. Без этого деплоя нет.
+         */
+        post: operations["trust_host_key_api_servers__server_id__trust_host_key_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/servers/{server_id}/deploy": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Deploy Server
+         * @description Запускает деплой (или обновление) агента в фоне и сразу отвечает; ход виден в
+         *     `deploy_log`, итог в `status` (deployed или failed).
+         */
+        post: operations["deploy_server_api_servers__server_id__deploy_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/stream": {
         parameters: {
             query?: never;
@@ -1221,6 +1330,138 @@ export interface components {
             /** Grace S */
             grace_s: number;
         };
+        /**
+         * ServerAccess
+         * @description Как войти на сервер: пароль или закрытый ключ (с фразой, если она есть).
+         */
+        ServerAccess: {
+            auth_type: components["schemas"]["ServerAuthType"];
+            /** Password */
+            password?: string | null;
+            /** Private Key */
+            private_key?: string | null;
+            /** Passphrase */
+            passphrase?: string | null;
+        };
+        /**
+         * ServerAuthType
+         * @enum {string}
+         */
+        ServerAuthType: "key" | "password";
+        /** ServerCreateRequest */
+        ServerCreateRequest: {
+            auth_type: components["schemas"]["ServerAuthType"];
+            /** Password */
+            password?: string | null;
+            /** Private Key */
+            private_key?: string | null;
+            /** Passphrase */
+            passphrase?: string | null;
+            /** Name */
+            name: string;
+            /** Host */
+            host: string;
+            /**
+             * Port
+             * @default 22
+             */
+            port?: number;
+            /** Ssh User */
+            ssh_user: string;
+            /**
+             * Threads
+             * @default 16
+             */
+            threads?: number;
+            /** Agent Settings */
+            agent_settings?: {
+                [key: string]: string | number;
+            };
+        };
+        /** ServerOut */
+        ServerOut: {
+            /** Id */
+            id: number;
+            /** Name */
+            name: string;
+            /** Host */
+            host: string;
+            /** Port */
+            port: number;
+            /** Ssh User */
+            ssh_user: string;
+            auth_type: components["schemas"]["ServerAuthType"];
+            /** Threads */
+            threads: number;
+            /** Agent Settings */
+            agent_settings: {
+                [key: string]: unknown;
+            };
+            status: components["schemas"]["ServerStatus"];
+            /** Host Key Fingerprint */
+            host_key_fingerprint: string | null;
+            /** Host Key Confirmed */
+            host_key_confirmed: boolean;
+            /** Pending Fingerprint */
+            pending_fingerprint: string | null;
+            /** Check Info */
+            check_info: {
+                [key: string]: unknown;
+            } | null;
+            /** Checked At */
+            checked_at: string | null;
+            /** Agent Version */
+            agent_version: string | null;
+            /** Latest Version */
+            latest_version: string | null;
+            /** Deployed At */
+            deployed_at: string | null;
+            /** Deploy Log */
+            deploy_log: string[];
+            /** Last Error */
+            last_error: string | null;
+            /** Worker Id */
+            worker_id: number | null;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /**
+             * Updated At
+             * Format: date-time
+             */
+            updated_at: string;
+        };
+        /**
+         * ServerPatchRequest
+         * @description Частичное изменение. Имя не меняется (это имя агента). Смена адреса сбрасывает отпечаток.
+         */
+        ServerPatchRequest: {
+            /** Host */
+            host?: string | null;
+            /** Port */
+            port?: number | null;
+            /** Ssh User */
+            ssh_user?: string | null;
+            /** Threads */
+            threads?: number | null;
+            /** Agent Settings */
+            agent_settings?: {
+                [key: string]: string | number;
+            } | null;
+            access?: components["schemas"]["ServerAccess"] | null;
+        };
+        /**
+         * ServerStatus
+         * @enum {string}
+         */
+        ServerStatus: "new" | "checked" | "deploying" | "deployed" | "failed";
+        /** TrustHostKeyRequest */
+        TrustHostKeyRequest: {
+            /** Fingerprint */
+            fingerprint: string;
+        };
         /** UserOut */
         UserOut: {
             /** Id */
@@ -1958,6 +2199,276 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["JobDetail"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_servers_api_servers_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: {
+                access_token?: string | null;
+            };
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ServerOut"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    create_server_api_servers_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: {
+                access_token?: string | null;
+            };
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ServerCreateRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ServerOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_server_api_servers__server_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                server_id: number;
+            };
+            cookie?: {
+                access_token?: string | null;
+            };
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ServerOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    delete_server_api_servers__server_id__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                server_id: number;
+            };
+            cookie?: {
+                access_token?: string | null;
+            };
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    patch_server_api_servers__server_id__patch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                server_id: number;
+            };
+            cookie?: {
+                access_token?: string | null;
+            };
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ServerPatchRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ServerOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    check_server_api_servers__server_id__check_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                server_id: number;
+            };
+            cookie?: {
+                access_token?: string | null;
+            };
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ServerOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    trust_host_key_api_servers__server_id__trust_host_key_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                server_id: number;
+            };
+            cookie?: {
+                access_token?: string | null;
+            };
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TrustHostKeyRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ServerOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    deploy_server_api_servers__server_id__deploy_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                server_id: number;
+            };
+            cookie?: {
+                access_token?: string | null;
+            };
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ServerOut"];
                 };
             };
             /** @description Validation Error */

@@ -1,11 +1,14 @@
 """Настройки координатора из переменных окружения. Секреты в коде не хранятся."""
 
 from functools import lru_cache
+from pathlib import Path
 from typing import Self
 
-from pydantic import Field, SecretStr, model_validator
+from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from shared.config import HARD_MAX_RPS
+
+from coordinator.credentials import validate_key
 
 
 class Settings(BaseSettings):
@@ -28,6 +31,11 @@ class Settings(BaseSettings):
     cookie_secure: bool = True
     login_max_failures: int = Field(default=5, ge=1)
     login_lockout_s: int = Field(default=300, gt=0)
+    credentials_key: SecretStr | None = None
+    agent_coordinator_url: str = "https://proxy:8443"
+    agent_ca_file: Path | None = Path("/certs/agent-ca.crt")
+    agent_dist_dir: Path = Path("/app/agent-dist")
+    deploy_register_timeout_s: float = Field(default=90.0, gt=0)
     log_level: str = "INFO"
     configure_logs: bool = True
     worker_state_ttl_s: int = Field(default=15, gt=0)
@@ -53,6 +61,11 @@ class Settings(BaseSettings):
     metrics_interval_s: float = Field(default=30.0, gt=0)
     metrics_retention_days: int = Field(default=7, ge=1)
 
+    @field_validator("credentials_key", mode="before")
+    @classmethod
+    def _empty_key_is_unset(cls, value: object) -> object:
+        return None if isinstance(value, str) and not value.strip() else value
+
     @property
     def min_free_bytes(self) -> int:
         return self.min_free_space_mb * 1024 * 1024
@@ -73,6 +86,8 @@ class Settings(BaseSettings):
                 raise ValueError("JWT_SECRET must be at least 32 characters")
             if secret.startswith("change-me"):
                 raise ValueError("JWT_SECRET is still the placeholder from .env.example")
+        if self.credentials_key is not None:
+            validate_key(self.credentials_key.get_secret_value())
         if self.jwt_max_session_s < self.jwt_ttl_s:
             raise ValueError("JWT_MAX_SESSION_S must not be less than JWT_TTL_S")
         if (

@@ -33,6 +33,7 @@ from typing import BinaryIO
 
 import httpx
 
+from agent import metrics
 from agent.checker import parse_retry_after
 from agent.client import CoordinatorClient, CoordinatorError, TransientError, UnauthorizedError
 from agent.downloadq import DownloadJob
@@ -141,6 +142,7 @@ async def _retry_pause(ctx: DownloadContext, attempt: int, retry_after: float | 
     """Пауза перед повтором; просьба сервера подождать молчит все запросы агента."""
     if ctx.stop.is_set():
         raise _StoppedError
+    metrics.RETRIES.labels("download").inc()
     if retry_after is not None:
         ctx.limiter.pause_for(retry_after)
     elif await ctx.pause(ctx.stop, ctx.backoff(attempt)):
@@ -240,6 +242,7 @@ async def _write_fetch(
                 if take:
                     async for chunk in response.aiter_bytes():
                         out.write(chunk)
+                        metrics.DOWNLOAD_BYTES.inc(len(chunk))
                         part_digest.update(chunk)
                         received += len(chunk)
                     if fetch.expected is None or received == fetch.expected:

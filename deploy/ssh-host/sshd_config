@@ -1,0 +1,8 @@
+# Вход только по ключу (пароли и root выключены). Ключ приходит Docker secret'ом, а не лежит
+# в образе; StrictModes выключен, потому что файл secret'а не принадлежит пользователю deploy.
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+PermitRootLogin no
+AllowUsers deploy
+StrictModes no
+AuthorizedKeysFile /run/secrets/ssh_authorized_keys

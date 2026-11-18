@@ -1,0 +1,63 @@
+
+discovery.docker "stand" {
+  host = "unix:///var/run/docker.sock"
+  filter {
+    name   = "label"
+    values = ["com.docker.compose.project=video-discovery"]
+  }
+}
+
+discovery.relabel "stand" {
+  targets = discovery.docker.stand.targets
+
+  rule {
+    source_labels = ["__meta_docker_container_label_com_docker_compose_service"]
+    target_label  = "service"
+  }
+  rule {
+    source_labels = ["__meta_docker_container_label_com_docker_compose_service"]
+    regex         = "(worker-[0-9]+)"
+    target_label  = "worker"
+    replacement   = "$1"
+  }
+}
+
+loki.source.docker "stand" {
+  host       = "unix:///var/run/docker.sock"
+  targets    = discovery.relabel.stand.output
+  forward_to = [loki.process.stand.receiver]
+}
+
+loki.process "stand" {
+  stage.match {
+    selector = "{service=~\"coordinator|migrate|worker-[0-9]+\"}"
+
+    stage.json {
+      expressions = {
+        level     = "level",
+        job_id    = "job_id",
+        worker_id = "worker_id",
+        logger    = "logger",
+      }
+    }
+    stage.labels {
+      values = { level = "" }
+    }
+    stage.structured_metadata {
+      values = { job_id = "", worker_id = "", logger = "" }
+    }
+  }
+
+  stage.replace {
+    expression = `(?i)(bearer\s+)[A-Za-z0-9._~+/=-]{6,}`
+    replace    = "${1}***"
+  }
+
+  forward_to = [loki.write.stand.receiver]
+}
+
+loki.write "stand" {
+  endpoint {
+    url = "http://loki:3100/loki/api/v1/push"
+  }
+}

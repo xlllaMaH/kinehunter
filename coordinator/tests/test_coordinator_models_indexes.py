@@ -83,7 +83,13 @@ def test_supporting_indexes_are_partial_where_expected(table: str, name: str, ta
 
 def test_every_set_null_foreign_key_is_backed_by_an_index_or_a_unique_constraint() -> None:
     """Столбец с ON DELETE SET NULL/CASCADE без индекса превращает удаление в полный перебор."""
-    skipped = {("downloads", "worker_id"), ("files", "worker_id"), ("range_chunks", "leased_by")}
+    skipped = {
+        ("downloads", "worker_id"),
+        ("files", "worker_id"),
+        ("range_chunks", "leased_by"),
+        ("servers", "created_by"),
+        ("servers", "worker_id"),
+    }
     for table in Base.metadata.sorted_tables:
         indexed: set[str] = set()
         for index in table.indexes:

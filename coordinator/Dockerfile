@@ -16,5 +16,12 @@ COPY coordinator/alembic.ini coordinator/
 COPY coordinator/migrations coordinator/migrations
 RUN uv sync --package vd-coordinator --no-dev
 
+COPY agent/agent agent/agent
+RUN uv build --package vd-agent --wheel --out-dir /app/agent-dist \
+    && uv build --package vd-shared --wheel --out-dir /app/agent-dist \
+    && uv export --package vd-agent --no-dev --no-emit-workspace --frozen \
+       --format requirements-txt --output-file /app/agent-dist/requirements.txt \
+    && rm -rf agent/agent
+
 WORKDIR /app/coordinator
 CMD ["alembic", "upgrade", "head"]

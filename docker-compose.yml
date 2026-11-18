@@ -75,6 +75,8 @@ services:
       REDIS_URL: redis://redis:6379/0
       AGENT_ENROLLMENT_KEY: ${AGENT_ENROLLMENT_KEY:?задай AGENT_ENROLLMENT_KEY в .env}
       JWT_SECRET: ${JWT_SECRET:?задай JWT_SECRET в .env (не короче 32 символов)}
+      CREDENTIALS_KEY: ${CREDENTIALS_KEY:-}
+      AGENT_COORDINATOR_URL: ${AGENT_COORDINATOR_URL:-https://proxy:8443}
       COOKIE_SECURE: ${COOKIE_SECURE:-true}
       MIN_FREE_SPACE_MB: ${MIN_FREE_SPACE_MB:-100}
     depends_on:
@@ -84,6 +86,8 @@ services:
         condition: service_healthy
       migrate:
         condition: service_completed_successfully
+    volumes:
+      - ./deploy/certs/server.crt:/certs/agent-ca.crt:ro
     expose:
       - "8000"
     healthcheck:
@@ -202,7 +206,178 @@ services:
     volumes:
       - ./deploy/certs/server.crt:/certs/ca.crt:ro
 
+  node-exporter-01: &node-exporter
+    image: prom/node-exporter:v1.12.1@sha256:1b4e4438faca4dd7e001dd445d161a4a2091b0fededa84093b3a8dfeae1f1be0
+    profiles: [observability]
+    command:
+      - --collector.disable-defaults
+      - --collector.cpu
+      - --collector.meminfo
+      - --collector.loadavg
+      - --collector.netdev
+      - --collector.filesystem
+      - --collector.filesystem.mount-points-include=^/data$$
+      - --web.listen-address=:9100
+    mem_limit: 64m
+    expose:
+      - "9100"
+    volumes:
+      - worker-01-data:/data:ro
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:9100/metrics"]
+      interval: 10s
+      timeout: 3s
+      retries: 6
+
+  node-exporter-02:
+    <<: *node-exporter
+    volumes:
+      - worker-02-data:/data:ro
+
+  node-exporter-03:
+    <<: *node-exporter
+    volumes: []
+
+  prometheus:
+    image: prom/prometheus:v3.16.0@sha256:e04987641b57704f408e31f6373ba4138ecf27cb4a165d24aabb6c38fddd0f06
+    profiles: [observability]
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=7d
+      - --storage.tsdb.retention.size=5GB
+    mem_limit: 512m
+    ports:
+      - "127.0.0.1:${PROMETHEUS_PORT:-9090}:9090"
+    volumes:
+      - ./deploy/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./deploy/prometheus/rules:/etc/prometheus/rules:ro
+      - prometheus-data:/prometheus
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:9090/-/healthy"]
+      interval: 10s
+      timeout: 3s
+      retries: 6
+
+  loki:
+    image: grafana/loki:3.7.10@sha256:b43c257ccfc925d4a50b8717cac61a3b51df8c48d01847936057e5c4075a24a7
+    profiles: [observability]
+    command: ["-config.file=/etc/loki/loki.yml", "-target=all"]
+    mem_limit: 512m
+    expose:
+      - "3100"
+    volumes:
+      - ./deploy/loki/loki.yml:/etc/loki/loki.yml:ro
+      - loki-data:/loki
+
+  alloy:
+    image: grafana/alloy:v1.22.0@sha256:9acc2529bc1edb7f5b2bd801dd8334ebc80c158e3a9e5526ecd7c9a273d43189
+    profiles: [observability]
+    command:
+      - run
+      - /etc/alloy/config.alloy
+      - --storage.path=/var/lib/alloy/data
+      - --server.http.listen-addr=0.0.0.0:12345
+      - --disable-reporting
+    mem_limit: 256m
+    expose:
+      - "12345"
+    volumes:
+      - ./deploy/alloy/config.alloy:/etc/alloy/config.alloy:ro
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - alloy-data:/var/lib/alloy/data
+    depends_on:
+      - loki
+
+  grafana:
+    image: grafana/grafana:13.3.1@sha256:0615ec4fbd4072004b7d86b46ded63013a74b7d6eb1119273dd89e8fa25c13cf
+    profiles: [observability]
+    environment:
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:-}
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_AUTH_ANONYMOUS_ENABLED: "false"
+      GF_SECURITY_DISABLE_GRAVATAR: "true"
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+      GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES: "false"
+      GF_ANALYTICS_FEEDBACK_LINKS_ENABLED: "false"
+      GF_NEWS_NEWS_FEED_ENABLED: "false"
+      GF_PLUGINS_PREINSTALL_DISABLED: "true"
+      GF_PLUGINS_PLUGIN_ADMIN_ENABLED: "false"
+      GF_LOG_MODE: console
+      GF_LOG_CONSOLE_FORMAT: json
+    mem_limit: 512m
+    ports:
+      - "127.0.0.1:${GRAFANA_PORT:-3000}:3000"
+    volumes:
+      - ./deploy/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./deploy/grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - grafana-data:/var/lib/grafana
+    depends_on:
+      prometheus:
+        condition: service_healthy
+      loki:
+        condition: service_started
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:3000/api/health"]
+      interval: 10s
+      timeout: 3s
+      retries: 10
+      start_period: 300s
+
+  host-01: &ssh-host
+    image: video-discovery-ssh-host
+    build:
+      context: .
+      dockerfile: deploy/ssh-host/Dockerfile
+    profiles: [ssh-hosts]
+    hostname: host-01
+    cgroup: host
+    tmpfs:
+      - /run:exec
+      - /run/lock
+      - /tmp
+    volumes:
+      - /sys/fs/cgroup:/sys/fs/cgroup:rw
+      - host-01-agent:/var/lib/vd-agent
+    secrets:
+      - ssh_authorized_keys
+    mem_limit: 768m
+    expose:
+      - "22"
+    healthcheck:
+      test: ["CMD", "systemctl", "is-active", "--quiet", "ssh"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  host-02:
+    <<: *ssh-host
+    hostname: host-02
+    volumes:
+      - /sys/fs/cgroup:/sys/fs/cgroup:rw
+      - host-02-agent:/var/lib/vd-agent
+
+  host-03:
+    <<: *ssh-host
+    hostname: host-03
+    volumes:
+      - /sys/fs/cgroup:/sys/fs/cgroup:rw
+      - host-03-agent:/var/lib/vd-agent
+
+secrets:
+  ssh_authorized_keys:
+    file: ./deploy/ssh/id_ed25519.pub
+
 volumes:
   postgres-data:
   worker-01-data:
   worker-02-data:
+  prometheus-data:
+  loki-data:
+  alloy-data:
+  grafana-data:
+  host-01-agent:
+  host-02-agent:
+  host-03-agent:

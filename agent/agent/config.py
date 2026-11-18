@@ -26,6 +26,7 @@ class AgentSettings(BaseSettings):
     storage_limit_mb: int = Field(default=0, ge=0)
     pickup_interval_s: float = Field(default=15.0, gt=0)
     download_max_height: int = Field(default=1080, ge=144, le=4320)
+    metrics_port: int = Field(default=9101, ge=0, le=65535)
     log_level: str = "INFO"
 
     @field_validator("worker_name")

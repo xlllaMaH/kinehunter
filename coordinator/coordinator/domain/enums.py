@@ -20,3 +20,16 @@ class OperationResult(StrEnum):
     SUCCESS = "success"
     FAILURE = "failure"
     DENIED = "denied"
+
+
+class ServerAuthType(StrEnum):
+    KEY = "key"
+    PASSWORD = "password"
+
+
+class ServerStatus(StrEnum):
+    NEW = "new"
+    CHECKED = "checked"
+    DEPLOYING = "deploying"
+    DEPLOYED = "deployed"
+    FAILED = "failed"

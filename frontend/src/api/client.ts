@@ -57,6 +57,20 @@ const REASONS: Record<string, string> = {
   invalid_job: "Проверьте значения",
   invalid_worker: "Проверьте значения",
   too_many_streams: "Слишком много открытых окон с живыми данными",
+  credentials_disabled: "Страница серверов выключена: в .env координатора не задан CREDENTIALS_KEY",
+  server_not_found: "Сервер не найден",
+  name_taken: "Сервер с таким именем уже есть",
+  agent_name_in_use: "Агент с таким именем сейчас работает: выберите другое имя",
+  bad_key: "Закрытый ключ не читается: неверный формат или не хватает парольной фразы",
+  host_key_unconfirmed: "Сначала подтвердите отпечаток сервера",
+  nothing_to_confirm: "Нечего подтверждать: сначала проверьте сервер",
+  fingerprint_changed: "Отпечаток сервера изменился: проверьте сервер ещё раз",
+  deploy_in_progress: "На этом сервере уже идёт установка",
+  artifact_missing: "В образе координатора нет пакета агента",
+  ca_missing: "У координатора нет сертификата для агентов",
+  enrollment_disabled: "У координатора не задан AGENT_ENROLLMENT_KEY",
+  invalid_agent_settings: "Недопустимая настройка агента",
+  credentials_unreadable: "Сохранённый доступ не расшифровывается: сменился CREDENTIALS_KEY",
 };
 
 const SHOW_SERVER_DETAIL = new Set([
@@ -64,6 +78,7 @@ const SHOW_SERVER_DETAIL = new Set([
   "job_state_conflict",
   "invalid_job",
   "invalid_worker",
+  "invalid_agent_settings",
 ]);
 
 /** Разбор тела ошибки: `{code, detail}` или 422 со списком `detail: [{loc, msg}]`. */

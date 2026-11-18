@@ -11,6 +11,7 @@
 """
 
 import logging
+import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
@@ -20,6 +21,7 @@ from urllib.parse import urljoin
 import httpx
 from shared.config import TargetNotAllowedError, check_target_url
 
+from agent import metrics
 from agent.breaker import AgentStoppingError, Breaker
 
 logger = logging.getLogger("agent.target")
@@ -108,17 +110,20 @@ class TargetClient:
                 raise TargetUnavailableError("target unavailable: the agent is stopping") from exc
         if self._limiter is not None:
             await self._limiter.acquire()
+        started = time.perf_counter()
         try:
             request = self._http.build_request("GET", url, headers=headers)
             response = await self._http.send(request, stream=True)
         except httpx.TransportError as exc:
             self._report(None)
             raise TargetUnavailableError(f"target unavailable: {type(exc).__name__}") from exc
+        metrics.TARGET_DURATION.observe(time.perf_counter() - started)
         self._report(response.status_code)
         return response
 
     def _report(self, status: int | None) -> None:
-        """Итог запроса лимитеру (AIMD) и предохранителю, если они их принимают."""
+        """Итог запроса метрикам, лимитеру (AIMD) и предохранителю, если они их принимают."""
+        metrics.TARGET_REQUESTS.labels("error" if status is None else str(status)).inc()
         report = getattr(self._limiter, "report", None)
         if report is not None:
             report(status)
