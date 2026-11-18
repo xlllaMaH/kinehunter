@@ -7,6 +7,7 @@ from typing import Self
 from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from shared.config import HARD_MAX_RPS
+from shared.s3 import S3Config
 
 from coordinator.credentials import validate_key
 
@@ -60,6 +61,17 @@ class Settings(BaseSettings):
     agent_dist_dir: Path = Path("/app/agent-dist")
     # Сколько ждать, пока развёрнутый агент зарегистрируется и пришлёт heartbeat
     deploy_register_timeout_s: float = Field(default=90.0, gt=0)
+    # Хранилище видео (этап 11). Координатор только подписывает ссылки на чтение,
+    # в хранилище не ходит, поэтому ему нужен читающий ключ. Без endpoint или ключа просмотр
+    # выключен (503).
+    s3_endpoint: str = ""
+    s3_bucket: str = "videos"
+    s3_region: str = "garage"
+    s3_read_key_id: str = ""
+    s3_read_secret: SecretStr | None = None
+    # Сколько живёт ссылка на просмотр
+    s3_presign_ttl_s: int = Field(default=3600, ge=60, le=86400)
+
     # Логи: уровень и включение JSON-логов (в тестах выключено, чтобы не трогать их перехват)
     log_level: str = "INFO"
     configure_logs: bool = True
@@ -99,11 +111,24 @@ class Settings(BaseSettings):
     metrics_interval_s: float = Field(default=30.0, gt=0)
     metrics_retention_days: int = Field(default=7, ge=1)
 
-    @field_validator("credentials_key", mode="before")
+    @field_validator("credentials_key", "s3_read_secret", mode="before")
     @classmethod
     def _empty_key_is_unset(cls, value: object) -> object:
         # пустая строка из compose или .env.example значит «ключа нет», а не «ключ пустой»
         return None if isinstance(value, str) and not value.strip() else value
+
+    @property
+    def s3(self) -> S3Config | None:
+        """Настройки подписи ссылок; None, пока хранилище не настроено."""
+        if not (self.s3_endpoint and self.s3_read_key_id and self.s3_read_secret):
+            return None
+        return S3Config(
+            endpoint=self.s3_endpoint,
+            bucket=self.s3_bucket,
+            access_key=self.s3_read_key_id,
+            secret_key=self.s3_read_secret.get_secret_value(),
+            region=self.s3_region,
+        )
 
     @property
     def min_free_bytes(self) -> int:

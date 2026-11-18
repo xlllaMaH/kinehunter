@@ -139,3 +139,21 @@ def test_idempotency_ttl_defaults_to_ten_minutes_and_must_be_positive(
     monkeypatch.setenv("IDEMPOTENCY_TTL_S", "0")
     with pytest.raises(ValidationError):
         Settings(_env_file=None)  # type: ignore[call-arg]
+
+
+def test_s3_is_off_without_a_read_key() -> None:
+    assert make(DATABASE_URL=DB_URL).s3 is None
+    # пустой секрет из compose значит «не задан»
+    assert make(DATABASE_URL=DB_URL, S3_ENDPOINT="http://garage:3900", S3_READ_SECRET="").s3 is None
+
+
+def test_s3_config_signs_with_the_internal_host() -> None:
+    cfg = make(
+        DATABASE_URL=DB_URL,
+        S3_ENDPOINT="http://garage:3900",
+        S3_READ_KEY_ID="GKread",
+        S3_READ_SECRET="read-secret",
+    ).s3
+    assert cfg is not None
+    assert (cfg.bucket, cfg.region, cfg.host) == ("videos", "garage", "garage:3900")
+    assert "read-secret" not in repr(cfg)
