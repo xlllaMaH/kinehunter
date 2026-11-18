@@ -1,7 +1,8 @@
 """Начальные данные: роли, пользователь admin и агенты из stand.yaml.
 
 Запуск: `make seed`. Скрипт идемпотентный: повторный запуск ничего не дублирует и не меняет
-пароль уже созданного admin.
+пароль уже созданного admin. На сервере (`make seed-server`) STAND_FILE=none: только роли и admin,
+агенты приходят сами по SSH-деплою.
 """
 
 import asyncio
@@ -27,6 +28,7 @@ logger = logging.getLogger(__name__)
 ADMIN_USERNAME = "admin"
 MIN_PASSWORD_LENGTH = 8
 PLACEHOLDER_PASSWORD = "change-me"  # значение из .env.example
+NO_STAND_FILE = "none"  # STAND_FILE=none: без агентов из stand.yaml (сервер, этап 12)
 
 
 class SeedError(Exception):
@@ -59,6 +61,8 @@ def read_admin_password(env: Mapping[str, str] | None = None) -> str:
 
 def load_workers(path: Path) -> list[WorkerSpec]:
     """Агенты из stand.yaml: имя и число потоков, остальное читает compose."""
+    if str(path) == NO_STAND_FILE:
+        return []
     try:
         data = yaml.safe_load(path.read_text(encoding="utf-8"))
     except (OSError, yaml.YAMLError) as exc:
@@ -106,6 +110,8 @@ async def seed_admin(session: AsyncSession, password: str) -> bool:
 
 async def seed_workers(session: AsyncSession, workers: list[WorkerSpec]) -> None:
     """Агенты из stand.yaml. Число потоков обновляется, статус и токен не трогаются."""
+    if not workers:
+        return
     stmt = insert(Worker).values([{"name": w.name, "threads": w.threads} for w in workers])
     await session.execute(
         stmt.on_conflict_do_update(index_elements=["name"], set_={"threads": stmt.excluded.threads})
