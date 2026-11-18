@@ -16,6 +16,7 @@ import { useAuth } from "../auth/AuthContext";
 import { ROLE_LABELS } from "../auth/roles";
 import { AuditPage } from "../pages/AuditPage";
 import { DashboardPage } from "../pages/DashboardPage";
+import { DownloadsPage } from "../pages/DownloadsPage";
 import { EventsPage } from "../pages/EventsPage";
 import { JobDetailPage } from "../pages/JobDetailPage";
 import { JobsPage } from "../pages/JobsPage";
@@ -99,6 +100,7 @@ export function Shell() {
         <Routes>
           <Route path="/" element={<DashboardPage />} />
           <Route path="/workers" element={<WorkersPage />} />
+          <Route path="/downloads" element={<DownloadsPage />} />
           <Route path="/servers" element={<ServersPage />} />
           <Route path="/terminal" element={<TerminalPage />} />
           <Route path="/results" element={<ResultsPage />} />

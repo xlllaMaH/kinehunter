@@ -1,0 +1,127 @@
+import {
+  Badge,
+  Button,
+  Card,
+  Group,
+  Pagination,
+  SimpleGrid,
+  Stack,
+  Switch,
+  Text,
+  TextInput,
+  Title,
+  Tooltip,
+} from "@mantine/core";
+import { useDebouncedValue } from "@mantine/hooks";
+import { useState } from "react";
+
+import { formatBytes, formatDateTime, formatInt } from "../format";
+import { PlayerModal } from "../media/PlayerModal";
+import { EMPTY_MEDIA_FILTERS, MEDIA_PAGE_SIZE, useMedia } from "../media/queries";
+import type { MediaFilters, MediaOut } from "../media/queries";
+
+function VideoCard({ video, onPlay }: { video: MediaOut; onPlay: (video: MediaOut) => void }) {
+  const title = video.title ?? `Видео ${video.external_id}`;
+  return (
+    <Card withBorder padding="md" data-video={video.external_id} opacity={video.available ? 1 : 0.65}>
+      <Stack gap="xs" h="100%" justify="space-between">
+        <Stack gap={4}>
+          <Group justify="space-between" wrap="nowrap" align="flex-start">
+            <Text fw={600} lineClamp={2} title={title} style={{ wordBreak: "break-word" }}>
+              {title}
+            </Text>
+            {!video.available && (
+              <Badge color="gray" variant="light" style={{ flexShrink: 0 }}>
+                только на агенте
+              </Badge>
+            )}
+          </Group>
+          <Text size="xs" c="dimmed">
+            id {video.external_id} · {formatBytes(video.size)}
+          </Text>
+          <Text size="xs" c="dimmed">
+            {video.worker ? `агент ${video.worker} · ` : ""}
+            {formatDateTime(video.uploaded_at ?? video.downloaded_at)}
+          </Text>
+        </Stack>
+        <Tooltip
+          label="Файл ещё не залит в хранилище: он лежит только на агенте"
+          disabled={video.available}
+          withArrow
+        >
+          {/* data-disabled вместо disabled: подсказка у отключённой кнопки иначе не показывается */}
+          <Button
+            size="xs"
+            variant={video.available ? "filled" : "default"}
+            data-disabled={video.available ? undefined : true}
+            onClick={video.available ? () => onPlay(video) : undefined}
+            aria-disabled={!video.available}
+          >
+            Смотреть
+          </Button>
+        </Tooltip>
+      </Stack>
+    </Card>
+  );
+}
+
+/** Скачанные видео: поиск по названию или id, просмотр в браузере. Поиск и права на сервере. */
+export function DownloadsPage() {
+  const [filters, setFilters] = useState<MediaFilters>(EMPTY_MEDIA_FILTERS);
+  const [page, setPage] = useState(0);
+  const [playing, setPlaying] = useState<MediaOut | null>(null);
+  // Поиск не шлёт запрос на каждую букву
+  const [debouncedQuery] = useDebouncedValue(filters.query, 400);
+  const { data, isLoading, error } = useMedia({ ...filters, query: debouncedQuery }, page);
+
+  const update = (patch: Partial<MediaFilters>) => {
+    setFilters((f) => ({ ...f, ...patch }));
+    setPage(0);
+  };
+  const pages = data ? Math.max(1, Math.ceil(data.total / MEDIA_PAGE_SIZE)) : 1;
+
+  return (
+    <Stack>
+      <Title order={2}>Загрузки</Title>
+      <Group align="flex-end" wrap="wrap">
+        <TextInput
+          label="Поиск"
+          placeholder="Название или id"
+          value={filters.query}
+          onChange={(e) => update({ query: e.currentTarget.value })}
+          style={{ flex: "1 1 260px", maxWidth: 480 }}
+        />
+        <Switch
+          label="Показывать и те, что только на агенте"
+          checked={filters.showUnavailable}
+          onChange={(e) => update({ showUnavailable: e.currentTarget.checked })}
+          pb={6}
+        />
+      </Group>
+
+      <Text size="sm" c="dimmed" data-testid="media-total">
+        {data ? `Найдено видео: ${formatInt(data.total)}` : ""}
+      </Text>
+      {error && <Text c="red">Не удалось загрузить список</Text>}
+      {isLoading && <Text c="dimmed">Загрузка…</Text>}
+      {data && data.items.length === 0 && (
+        <Text c="dimmed">
+          {debouncedQuery.trim()
+            ? "Ничего не нашли. Попробуйте другое название или id."
+            : "Скачанных видео пока нет. Они появятся здесь, когда агенты скачают и зальют файлы в хранилище."}
+        </Text>
+      )}
+      {data && data.items.length > 0 && (
+        <SimpleGrid cols={{ base: 1, xs: 2, md: 3, xl: 4 }}>
+          {data.items.map((video) => (
+            <VideoCard key={video.external_id} video={video} onPlay={setPlaying} />
+          ))}
+        </SimpleGrid>
+      )}
+      {pages > 1 && (
+        <Pagination total={pages} value={page + 1} onChange={(p) => setPage(p - 1)} />
+      )}
+      <PlayerModal video={playing} onClose={() => setPlaying(null)} />
+    </Stack>
+  );
+}
