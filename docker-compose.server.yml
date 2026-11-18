@@ -1,0 +1,70 @@
+# Надстройка над docker-compose.yml: стенд на настоящем сервере (этап 12).
+#
+#   make up-server
+#   (то же самое: docker compose -f docker-compose.yml -f docker-compose.server.yml
+#                 --profile storage --profile observability up -d --wait)
+#
+# Что меняется по сравнению с учебным стендом:
+#   - мок, Toxiproxy, три встроенных агента, их node_exporter и демо-хосты не запускаются
+#     (уходят в профиль `stand`, который на сервере не включается). Агенты работают на других
+#     серверах и ставятся со страницы «Серверы» по SSH;
+#   - Postgres и Redis не публикуют порты: до них доходит только сеть compose;
+#   - наружу выходит один порт: HTTPS_PORT (на сервере 443) на nginx. Через него идут страница, API,
+#     `/s3/` (заливка видео агентами и просмотр) и Grafana по пути `/grafana/`;
+#   - Prometheus собирает только метрики координатора (порты агентов на других серверах закрыты);
+#   - заливка видео агентами включена всегда (Garage входит в состав).
+# Адрес сервера для агентов и Grafana берётся из .env (SERVER_URL), его создаёт deploy/server/init-env.sh.
+
+services:
+  postgres:
+    ports: !reset []
+
+  redis:
+    ports: !reset []
+
+  proxy:
+    ports: !override
+      - "${HTTPS_PORT:-443}:8443"
+
+  coordinator:
+    environment:
+      # по какому адресу агенты на серверах достают координатора (он же в сертификате, CERT_HOSTS)
+      AGENT_COORDINATOR_URL: ${SERVER_URL:?задай SERVER_URL в .env, например https://frolteam.ru}
+      S3_AGENT_UPLOADS: "true"
+      MIN_FREE_SPACE_MB: ${MIN_FREE_SPACE_MB:-4000}
+
+  # Встроенный стенд (мок, агенты, их метрики, демо-хосты): только в профиле `stand`.
+  # `!override` заменяет список профилей, а не дописывает к нему (иначе observability их включил бы).
+  mock-origin:
+    profiles: !override [stand]
+  toxiproxy:
+    profiles: !override [stand]
+  worker-01:
+    profiles: !override [stand]
+  worker-02:
+    profiles: !override [stand]
+  worker-03:
+    profiles: !override [stand]
+  node-exporter-01:
+    profiles: !override [stand]
+  node-exporter-02:
+    profiles: !override [stand]
+  node-exporter-03:
+    profiles: !override [stand]
+  host-01:
+    profiles: !override [stand]
+  host-02:
+    profiles: !override [stand]
+  host-03:
+    profiles: !override [stand]
+
+  prometheus:
+    volumes:
+      - ./deploy/prometheus/prometheus.server.yml:/etc/prometheus/prometheus.yml:ro
+
+  # Grafana живёт под путём /grafana/ на том же адресе, что и страница (nginx, deploy/nginx.conf).
+  # Порт 127.0.0.1:3000 остаётся для SSH-туннеля на крайний случай.
+  grafana:
+    environment:
+      GF_SERVER_ROOT_URL: ${SERVER_URL:?задай SERVER_URL в .env}/grafana/
+      GF_SERVER_SERVE_FROM_SUB_PATH: "true"

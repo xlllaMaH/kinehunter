@@ -1,0 +1,20 @@
+# Prometheus на сервере (этап 12). Только то, что доступно внутри сети compose: сам Prometheus и
+# координатор. Агенты стоят на других серверах и их порты наружу закрыты, поэтому свои метрики они
+# не отдают сюда; состояние агентов (heartbeat, место, статус) видно по метрикам координатора.
+global:
+  scrape_interval: 15s
+  scrape_timeout: 10s
+  evaluation_interval: 15s
+
+rule_files:
+  - /etc/prometheus/rules/*.yml
+
+scrape_configs:
+  - job_name: prometheus
+    static_configs:
+      - targets: ["localhost:9090"]
+
+  - job_name: coordinator
+    metrics_path: /metrics
+    static_configs:
+      - targets: ["coordinator:8000"]
