@@ -1,31 +1,15 @@
 """Сертификат сервера (12.01): имена и IP из CERT_HOSTS попадают в SAN."""
 
 import os
-import shutil
 import subprocess
 from pathlib import Path
 
 import pytest
 from coordinator_stack import ROOT
+from shell_tools import find_bash
 
 SCRIPT = ROOT / "deploy" / "make-certs.sh"
-GIT_BASH = r"C:\Program Files\Git\bin\bash.exe"
-
-
-def _find_bash() -> str | None:
-    """bash с openssl (на Windows первым в PATH бывает bash от WSL без дистрибутива)."""
-    for candidate in (shutil.which("bash"), GIT_BASH):
-        if not candidate or not Path(candidate).exists():
-            continue
-        probe = subprocess.run(  # noqa: S603
-            [candidate, "-c", "command -v openssl"], capture_output=True, check=False
-        )
-        if probe.returncode == 0:
-            return candidate
-    return None
-
-
-BASH = _find_bash()
+BASH = find_bash()
 pytestmark = pytest.mark.skipif(BASH is None, reason="нужны bash и openssl")
 
 

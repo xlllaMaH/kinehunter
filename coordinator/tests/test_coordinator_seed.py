@@ -79,3 +79,7 @@ def test_broken_stand_file_is_rejected(tmp_path: Path, text: str) -> None:
 def test_missing_stand_file_is_a_seed_error(tmp_path: Path) -> None:
     with pytest.raises(SeedError):
         load_workers(tmp_path / "nope.yaml")
+
+
+def test_stand_file_none_means_no_workers() -> None:
+    assert load_workers(Path("none")) == []

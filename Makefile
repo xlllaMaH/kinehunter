@@ -1,7 +1,7 @@
 SHELL := bash
 .DEFAULT_GOAL := help
 
-.PHONY: help install up up-real up-obs up-real-obs s3-env up-storage up-real-storage check-alerts ssh-keys up-hosts e2e-ssh e2e-downloads down logs lint lint-py lint-front fmt test test-py test-front front-install front-build front-dev api-gen migrate seed e2e e2e2 stop-worker-02 start-worker-02 certs certs-renew
+.PHONY: help install up up-real up-obs up-real-obs s3-env up-storage up-real-storage check-alerts ssh-keys up-hosts e2e-ssh e2e-downloads down logs lint lint-py lint-front fmt test test-py test-front front-install front-build front-dev api-gen migrate seed e2e e2e2 stop-worker-02 start-worker-02 certs certs-renew certs-server certs-server-renew up-server seed-server down-server
 
 help: ## Показать список команд
 	@grep -E '^[a-z0-9-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  make %-16s %s\n", $$1, $$2}'
@@ -56,6 +56,28 @@ up-real-storage: .env deploy/certs/server.crt ## То же на настояще
 	docker compose --profile storage run --rm --no-deps garage-init
 	AGENT_S3_ENDPOINT=http://garage:3900 docker compose -f docker-compose.yml -f docker-compose.real.yml --profile storage up -d --wait --scale garage-init=0
 	docker compose wait migrate
+
+# ---- Сервер (этап 12): весь стенд на одном сервере, агенты на других; см. docs/server-setup.md
+SERVER_COMPOSE := docker compose -f docker-compose.yml -f docker-compose.server.yml --profile storage --profile observability
+
+certs-server: ## Сертификат сервера с адресом из CERT_HOSTS в .env (если ещё нет)
+	CERT_HOSTS="$$(grep -E '^CERT_HOSTS=' .env | cut -d= -f2-)" bash deploy/make-certs.sh
+
+certs-server-renew: ## Выпустить сертификат сервера заново (потом make up-server пересоздаст nginx)
+	CERT_HOSTS="$$(grep -E '^CERT_HOSTS=' .env | cut -d= -f2-)" bash deploy/make-certs.sh --force
+
+up-server: ## Поднять стенд на сервере: Garage, Grafana, координатор, страница (без мока и встроенных агентов)
+	bash deploy/server/preflight.sh
+	$(SERVER_COMPOSE) up -d --wait garage
+	$(SERVER_COMPOSE) run --rm --no-deps garage-init
+	$(SERVER_COMPOSE) up -d --wait --scale garage-init=0
+	$(SERVER_COMPOSE) wait migrate
+
+seed-server: ## Создать роли и admin на сервере (пароль из ADMIN_PASSWORD в .env; агентов не создаёт; идемпотентно)
+	set -a && . ./.env && set +a && $(SERVER_COMPOSE) run --rm --no-deps -e ADMIN_PASSWORD -e STAND_FILE=none coordinator python -m coordinator.seed
+
+down-server: ## Остановить стенд на сервере (тома с данными сохраняются)
+	$(SERVER_COMPOSE) down
 
 check-alerts: ## Проверить правила тревог Prometheus и их тесты (promtool из образа Prometheus)
 	docker compose --profile observability run --rm --no-deps --entrypoint sh -v "$(CURDIR)/deploy/prometheus:/p:ro" prometheus -c "promtool check rules /p/rules/alerts.yml && cd /p/tests && promtool test rules alerts_test.yml"
