@@ -343,6 +343,9 @@ async def claim_download(
     result = await downloads.claim(session, item_id=body.item_id, worker_id=worker.id)
     match result.outcome:
         case ClaimOutcome.GRANTED:
+            # Коммит до ответа: мелкий файл агент скачивает быстрее, чем закроется общая транзакция
+            # запроса, и его downloads/done не находил загрузку (404 unknown_download)
+            await session.commit()
             return DownloadClaimResponse(granted=True, download_id=result.download_id)
         case ClaimOutcome.BUSY | ClaimOutcome.ALREADY_COMPLETED:
             return DownloadClaimResponse(granted=False)
