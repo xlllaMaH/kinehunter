@@ -88,6 +88,21 @@ async def add_video(
         t=f"{external_id}/thumb.jpg" if thumb else None,
         u=uploaded,
     )
+    if uploaded:  # как после uploads/done: запись каталога, не зависящая от задания
+        await sql(
+            api,
+            "INSERT INTO media (external_id, title, size, sha256, s3_key, thumb_key, worker_id, "
+            "job_id) VALUES (:e, :title, 1000, :h, :k, :t, :w, :j) "
+            "ON CONFLICT (external_id) DO UPDATE SET "
+            "thumb_key = COALESCE(EXCLUDED.thumb_key, media.thumb_key)",
+            e=external_id,
+            title=title,
+            h=sha,
+            k=f"{external_id}/video.mp4",
+            t=f"{external_id}/thumb.jpg" if thumb else None,
+            w=worker,
+            j=job_id,
+        )
 
 
 async def search(api: Api, **params: object) -> dict[str, object]:
@@ -340,3 +355,36 @@ async def test_the_row_with_a_thumbnail_wins_over_a_newer_one_without(api: Api) 
     page = await search(api, q="Thumb pref")
     assert page["total"] == 1
     assert page["items"][0]["thumbnail_url"] is not None  # type: ignore[index]
+
+
+# --- каталог не зависит от заданий (11.17) --------------------------------------------------
+
+
+async def test_a_video_survives_the_deletion_of_its_job(api: Api) -> None:
+    job = await make_job(api)
+    await add_video(api, job, 9_970_001, "Survivor")
+    await sql(api, "UPDATE jobs SET status = 'stopped' WHERE id = :j", j=job)
+    assert (await api.client.delete(f"/api/jobs/{job}")).status_code == 204
+    assert not await sql(api, "SELECT 1 FROM files WHERE path = '9970001/video.mp4'")  # файлы ушли
+    page = await search(api, q="Survivor")
+    assert page["total"] == 1 and page["items"][0]["available"] is True  # type: ignore[index]
+    # и играется: ссылка выдаётся, хотя задания уже нет
+    assert (await api.client.get("/api/media/9970001/play")).status_code == 200
+    # запись помнит, что задания нет
+    assert (await sql(api, "SELECT job_id FROM media WHERE external_id = 9970001"))[0][0] is None
+
+
+async def test_a_video_only_on_the_agent_disappears_with_its_job(api: Api) -> None:
+    job = await make_job(api)
+    await add_video(api, job, 9_970_002, "Gone with job", uploaded=False)
+    await sql(api, "UPDATE jobs SET status = 'stopped' WHERE id = :j", j=job)
+    await api.client.delete(f"/api/jobs/{job}")
+    assert (await search(api, q="Gone with job", available="false"))["total"] == 0
+
+
+async def test_a_stored_video_is_not_listed_twice_as_unavailable(api: Api) -> None:
+    first, second = await make_job(api), await make_job(api)
+    await add_video(api, first, 9_970_003, "Twice", uploaded=True)
+    await add_video(api, second, 9_970_003, "Twice", uploaded=False)  # ещё одна запись без заливки
+    page = await search(api, q="Twice", available="false")
+    assert page["total"] == 1 and page["items"][0]["available"] is True  # type: ignore[index]

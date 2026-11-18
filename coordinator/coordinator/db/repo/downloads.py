@@ -7,12 +7,12 @@ from enum import StrEnum
 from typing import Any
 
 from shared.statuses import DownloadStatus, ItemStatus
-from sqlalchemy import and_, func, or_, select, update
+from sqlalchemy import and_, case, func, or_, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.sql import text
 
-from coordinator.db.models import Download, File, Item, Job, MediaMetadata
+from coordinator.db.models import Download, File, Item, Job, Media, MediaMetadata
 from coordinator.db.repo.chunks import job_is_open_to
 from coordinator.domain.states import ITEM_RANK
 
@@ -198,7 +198,66 @@ async def mark_uploaded(
         .values(values)
         .execution_options(synchronize_session=False)
     )
-    return int(result.rowcount)  # type: ignore[attr-defined]
+    marked = int(result.rowcount)  # type: ignore[attr-defined]
+    if marked:
+        await _upsert_media(
+            session, external_id=external_id, size=size, sha256=sha256, key=key, thumb_key=thumb_key
+        )
+    return marked
+
+
+async def _upsert_media(
+    session: AsyncSession,
+    *,
+    external_id: int,
+    size: int,
+    sha256: str,
+    key: str,
+    thumb_key: str | None,
+) -> None:
+    """Запись каталога «Загрузок» (11.17): одна на видео, живёт независимо от заданий.
+
+    Название, агент и задание берутся из самой свежей записи файла с этими байтами. Повтор тех же
+    байт не двигает время заливки и не стирает превью; другие байты (видео скачали заново) это
+    новая заливка.
+    """
+    origin = (
+        await session.execute(
+            select(File.worker_id, Item.job_id, MediaMetadata.title)
+            .join(Download, Download.id == File.download_id)
+            .join(Item, Item.id == Download.item_id)
+            .outerjoin(MediaMetadata, MediaMetadata.item_id == Item.id)
+            .where(Item.external_id == external_id, File.sha256 == sha256, File.size == size)
+            .order_by(File.created_at.desc())
+            .limit(1)
+        )
+    ).one_or_none()
+    stmt = insert(Media).values(
+        external_id=external_id,
+        title=None if origin is None else origin.title,
+        size=size,
+        sha256=sha256,
+        s3_key=key,
+        thumb_key=thumb_key,
+        worker_id=None if origin is None else origin.worker_id,
+        job_id=None if origin is None else origin.job_id,
+    )
+    same_bytes = Media.sha256 == stmt.excluded.sha256
+    await session.execute(
+        stmt.on_conflict_do_update(
+            constraint="uq_media_external_id",
+            set_={
+                "size": stmt.excluded.size,
+                "sha256": stmt.excluded.sha256,
+                "s3_key": stmt.excluded.s3_key,
+                "thumb_key": func.coalesce(stmt.excluded.thumb_key, Media.thumb_key),
+                "title": func.coalesce(stmt.excluded.title, Media.title),
+                "uploaded_at": case((same_bytes, Media.uploaded_at), else_=func.now()),
+                "worker_id": func.coalesce(stmt.excluded.worker_id, Media.worker_id),
+                "job_id": func.coalesce(stmt.excluded.job_id, Media.job_id),
+            },
+        )
+    )
 
 
 async def item_context(session: AsyncSession, download_id: int) -> tuple[int, int] | None:

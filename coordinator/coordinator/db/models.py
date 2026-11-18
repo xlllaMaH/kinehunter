@@ -278,6 +278,35 @@ class File(Model):
     thumb_key: Mapped[str | None] = mapped_column(Text)
 
 
+class Media(Model):
+    """Видео в хранилище (11.17): каталог «Загрузок», не зависит от заданий.
+
+    Одна строка на видео (`external_id`). `job_id` и `worker_id` только подсказки, откуда оно
+    взялось: при удалении задания или агента обнуляются, а видео остаётся и смотрится.
+    """
+
+    __tablename__ = "media"
+    __table_args__ = (
+        CheckConstraint(column("size") >= 0, name="size_nonnegative"),
+        CheckConstraint(text("sha256 ~ '^[0-9a-f]{64}$'"), name="sha256_is_lowercase_hex"),
+        UniqueConstraint("external_id", name="uq_media_external_id"),
+        Index("ix_media_uploaded_at", "uploaded_at"),
+        Index("ix_media_job_id", "job_id"),
+    )
+
+    external_id: Mapped[int] = mapped_column(BigInteger)
+    title: Mapped[str | None] = mapped_column(Text)
+    size: Mapped[int] = mapped_column(BigInteger)
+    sha256: Mapped[str] = mapped_column(String(64))
+    s3_key: Mapped[str] = mapped_column(Text)
+    thumb_key: Mapped[str | None] = mapped_column(Text)
+    uploaded_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+    worker_id: Mapped[int | None] = mapped_column(ForeignKey("workers.id", ondelete="SET NULL"))
+    job_id: Mapped[int | None] = mapped_column(ForeignKey("jobs.id", ondelete="SET NULL"))
+
+
 class Worker(Model):
     """Агент. В базе только хеш токена, сам токен выдаётся один раз при регистрации."""
 

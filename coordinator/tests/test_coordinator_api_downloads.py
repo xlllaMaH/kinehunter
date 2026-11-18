@@ -375,3 +375,34 @@ async def test_upload_done_records_the_thumbnail_and_a_repeat_without_it_keeps_i
     # повтор без превью (например, ffmpeg пропал) не стирает записанное
     assert (await upload_done(api, worker_id, headers)).status_code == 200
     assert (await sql(api, query, d=download_id))[0][0] == "42/thumb.jpg"
+
+
+async def test_upload_done_creates_and_updates_the_catalog_record(api: Api) -> None:
+    await sql(api, "DELETE FROM media WHERE external_id = 42")  # id 42 общий у тестов файла
+    worker_id, headers = await register(api, "up-catalog")
+    item_id, job_id = await make_item(api)
+    await sql(
+        api,
+        "INSERT INTO media_metadata (item_id, title, page_url) VALUES (:i, 'Каталог', 'http://p')",
+        i=item_id,
+    )
+    await completed_download(api, worker_id, headers, item_id)
+    assert (await upload_done(api, worker_id, headers)).status_code == 200
+    row = (
+        await sql(
+            api,
+            "SELECT title, size, sha256, s3_key, thumb_key, worker_id, job_id, uploaded_at "
+            "FROM media WHERE external_id = 42",
+        )
+    )[0]
+    assert row[:7] == ("Каталог", 1234, SHA, "42/video.mp4", None, worker_id, job_id)
+    first_time = row[7]
+    # повтор тех же байт с превью: превью добавилось, время заливки не сдвинулось
+    assert (await upload_done(api, worker_id, headers, thumb_key="42/thumb.jpg")).status_code == 200
+    again = (await sql(api, "SELECT thumb_key, uploaded_at FROM media WHERE external_id = 42"))[0]
+    assert again == ("42/thumb.jpg", first_time)
+    # повтор без превью его не стирает
+    assert (await upload_done(api, worker_id, headers)).status_code == 200
+    assert (await sql(api, "SELECT thumb_key FROM media WHERE external_id = 42"))[0][
+        0
+    ] == "42/thumb.jpg"
