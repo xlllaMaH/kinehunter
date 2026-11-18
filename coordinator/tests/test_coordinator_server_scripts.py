@@ -121,6 +121,7 @@ def test_prepare_host_dry_run_opens_only_ssh_and_https(tmp_path: Path) -> None:
     release.write_text("ID=ubuntu\nVERSION_CODENAME=noble\n", encoding="utf-8")
     env = {
         "DRY_RUN": "1",
+        "FORCE_DOCKER_INSTALL": "1",
         "SSH_PORT": "2222",
         "SUDO_USER": "deploy",
         "OS_RELEASE": str(release),

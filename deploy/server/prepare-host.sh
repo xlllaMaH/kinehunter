@@ -11,7 +11,7 @@
 #   3. настраивает ufw: входящие запрещены, открыты только SSH (22) и HTTPS (443).
 # Порты Postgres, Redis, Garage, Prometheus и Loki Docker и так не публикует наружу (см.
 # docker-compose.server.yml), ufw здесь второй рубеж.
-# DRY_RUN=1 только печатает шаги. SSH_PORT меняет порт SSH, если он не 22.
+# DRY_RUN=1 только печатает шаги. FORCE_DOCKER_INSTALL=1 ставит Docker, даже если он уже есть. SSH_PORT меняет порт SSH, если он не 22.
 set -euo pipefail
 
 SSH_PORT="${SSH_PORT:-22}"
@@ -30,6 +30,7 @@ run apt-get install -y make git openssl curl
 
 # 1. Docker и compose
 compose_ok() {
+  [[ "${FORCE_DOCKER_INSTALL:-0}" == "1" ]] && return 1
   command -v docker >/dev/null 2>&1 || return 1
   local have
   have="$(docker compose version --short 2>/dev/null || true)"
