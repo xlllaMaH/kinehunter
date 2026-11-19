@@ -163,6 +163,7 @@ async def run_agent_until_done(
 async def test_the_agent_checks_a_whole_job_and_the_results_match_the_mock(
     api: Api, tmp_path: Path, mock_target: httpx.AsyncClient
 ) -> None:
+    """Один полный прогон на 400 id: результаты, число запросов и адреса найденных видео."""
     job_id = await add_job(api, end=399, chunk_size=100)
     await run_agent_until_done(api, tmp_path, mock_target, job_id)
 
@@ -187,14 +188,8 @@ async def test_the_agent_checks_a_whole_job_and_the_results_match_the_mock(
         j=job_id,
     ) == [(4,)]
 
-
-async def test_every_id_is_checked_exactly_once(
-    api: Api, tmp_path: Path, mock_target: httpx.AsyncClient
-) -> None:
-    job_id = await add_job(api, end=199, chunk_size=50)
-    await run_agent_until_done(api, tmp_path, mock_target, job_id)
     stats = (await mock_target.get(f"{BASE}/_admin/stats")).json()["ids"]
-    for external_id in range(200):
+    for external_id in range(400):
         manifest = stats[str(external_id)].get("manifest", {})
         allowed = 2 if resolve(external_id, MOCK).outcome is Outcome.FOUND else 1
         checked = sum(manifest.values())
@@ -202,13 +197,7 @@ async def test_every_id_is_checked_exactly_once(
         if allowed == 1:
             assert checked == 1
 
-
-async def test_found_items_keep_the_addresses_of_the_page_and_the_manifest(
-    api: Api, tmp_path: Path, mock_target: httpx.AsyncClient
-) -> None:
-    job_id = await add_job(api, end=99, chunk_size=100)
-    await run_agent_until_done(api, tmp_path, mock_target, job_id)
-    found = next(i for i in range(100) if resolve(i, MOCK).outcome is Outcome.FOUND)
+    found = next(i for i in range(400) if resolve(i, MOCK).outcome is Outcome.FOUND)
     rows = await sql(
         api,
         "SELECT m.page_url, m.file_url FROM media_metadata m JOIN items i ON i.id = m.item_id "
