@@ -15,7 +15,10 @@ export interface MediaFilters {
   showUnavailable: boolean;
 }
 
-export const EMPTY_MEDIA_FILTERS: MediaFilters = { query: "", showUnavailable: false };
+export const EMPTY_MEDIA_FILTERS: MediaFilters = {
+  query: "",
+  showUnavailable: false,
+};
 
 /** Параметры запроса: пустой поиск не отправляется, «доступные» это значение по умолчанию сервера. */
 export function buildMediaQuery(filters: MediaFilters, page: number) {
@@ -31,7 +34,12 @@ export function buildMediaQuery(filters: MediaFilters, page: number) {
 export function useMedia(filters: MediaFilters, page: number) {
   return useQuery({
     queryKey: ["media", filters, page],
-    queryFn: () => unwrap(api.GET("/api/media", { params: { query: buildMediaQuery(filters, page) } })),
+    queryFn: () =>
+      unwrap(
+        api.GET("/api/media", {
+          params: { query: buildMediaQuery(filters, page) },
+        }),
+      ),
     // Видео появляются, пока агенты качают и заливают: перечитываем раз в 10 с
     refetchInterval: 10_000,
     placeholderData: (previous) => previous,
@@ -44,7 +52,9 @@ export function useDeleteMedia() {
   return useMutation({
     mutationFn: (externalId: number) =>
       unwrap(
-        api.DELETE("/api/media/{external_id}", { params: { path: { external_id: externalId } } }),
+        api.DELETE("/api/media/{external_id}", {
+          params: { path: { external_id: externalId } },
+        }),
       ),
     onSuccess: () => {
       showSuccess("Видео удалено");
@@ -68,5 +78,18 @@ export function usePlayLink(externalId: number | null) {
     gcTime: 0,
     staleTime: 0,
     retry: false,
+  });
+}
+
+export type StorageOut = components["schemas"]["StorageOut"];
+
+/** Занятое место в хранилище видео для полоски в боковой панели. Меняется только при заливке и
+ * удалении видео, поэтому раз в минуту хватает. */
+export function useStorage() {
+  return useQuery({
+    queryKey: ["media", "storage"] as const,
+    queryFn: () => unwrap(api.GET("/api/media/storage")),
+    staleTime: 30_000,
+    refetchInterval: 60_000,
   });
 }

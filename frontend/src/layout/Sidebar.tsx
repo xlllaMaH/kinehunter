@@ -1,4 +1,13 @@
-import { Badge, Box, Divider, Group, NavLink, Stack, Text, Tooltip } from "@mantine/core";
+import {
+  Badge,
+  Box,
+  Divider,
+  Group,
+  NavLink,
+  Stack,
+  Text,
+  Tooltip,
+} from "@mantine/core";
 import { useLocation, Link } from "react-router-dom";
 import type { ReactNode } from "react";
 
@@ -7,6 +16,7 @@ import { NAV_GROUPS, isActivePath } from "../nav";
 import type { NavItem } from "../nav";
 import { useStream } from "../stream/StreamContext";
 import { ChevronIcon, NavIcon } from "./icons";
+import { StorageMeter } from "./StorageMeter";
 
 const WORKER_DOT: Record<string, { color: string; label: string }> = {
   online: { color: "var(--mantine-color-green-6)", label: "онлайн" },
@@ -23,7 +33,12 @@ function useIndicators(): Record<string, ReactNode> {
   const running = snapshot.totals.jobs_running;
   if (running > 0) {
     indicators["/jobs"] = (
-      <Badge size="sm" circle aria-label={`Идёт заданий: ${running}`} title={`Идёт заданий: ${running}`}>
+      <Badge
+        size="sm"
+        circle
+        aria-label={`Идёт заданий: ${running}`}
+        title={`Идёт заданий: ${running}`}
+      >
         {running}
       </Badge>
     );
@@ -32,7 +47,13 @@ function useIndicators(): Record<string, ReactNode> {
     const online = snapshot.workers.filter((w) => w.status === "online").length;
     const summary = `Агентов онлайн: ${online} из ${snapshot.workers.length}`;
     indicators["/workers"] = (
-      <Group gap={4} wrap="nowrap" role="img" aria-label={summary} title={summary}>
+      <Group
+        gap={4}
+        wrap="nowrap"
+        role="img"
+        aria-label={summary}
+        title={summary}
+      >
         {snapshot.workers.map((w) => {
           const dot = WORKER_DOT[w.status] ?? WORKER_DOT["offline"]!;
           return (
@@ -40,7 +61,12 @@ function useIndicators(): Record<string, ReactNode> {
               key={w.id}
               data-worker-status={w.status}
               title={`${w.name}: ${dot.label}`}
-              style={{ width: 8, height: 8, borderRadius: "50%", background: dot.color }}
+              style={{
+                width: 8,
+                height: 8,
+                borderRadius: "50%",
+                background: dot.color,
+              }}
             />
           );
         })}
@@ -80,10 +106,15 @@ export function Sidebar({ rail, onNavigate, onToggleRail }: Props) {
         styles={{
           root: {
             borderRadius: "var(--mantine-radius-md)",
-            boxShadow: active ? "inset 3px 0 0 var(--mantine-primary-color-filled)" : undefined,
+            boxShadow: active
+              ? "inset 3px 0 0 var(--mantine-primary-color-filled)"
+              : undefined,
             justifyContent: rail ? "center" : undefined,
           },
-          label: { fontWeight: active ? 600 : 400, fontSize: "var(--mantine-font-size-sm)" },
+          label: {
+            fontWeight: active ? 600 : 400,
+            fontSize: "var(--mantine-font-size-sm)",
+          },
           section: rail ? { marginInlineEnd: 0 } : undefined,
         }}
       />
@@ -119,26 +150,37 @@ export function Sidebar({ rail, onNavigate, onToggleRail }: Props) {
         ))}
       </Stack>
 
-      {/* Сворачивание нужно только на компьютере: на телефоне панель и так выезжает по кнопке */}
-      <Box visibleFrom="sm">
-        <Tooltip label={rail ? "Развернуть меню" : "Свернуть меню"} position="right" withArrow disabled={!rail}>
-          <NavLink
-            component="button"
-            type="button"
-            label={rail ? undefined : "Свернуть"}
-            aria-label={rail ? "Развернуть меню" : "Свернуть меню"}
-            aria-expanded={!rail}
-            leftSection={<ChevronIcon direction={rail ? "right" : "left"} />}
-            onClick={onToggleRail}
-            c="dimmed"
-            styles={{
-              root: { borderRadius: "var(--mantine-radius-md)", justifyContent: rail ? "center" : undefined },
-              section: rail ? { marginInlineEnd: 0 } : undefined,
-              label: { fontSize: "var(--mantine-font-size-sm)" },
-            }}
-          />
-        </Tooltip>
-      </Box>
+      <Stack gap="xs">
+        <StorageMeter rail={rail} />
+        {/* Сворачивание нужно только на компьютере: на телефоне панель и так выезжает по кнопке */}
+        <Box visibleFrom="sm">
+          <Tooltip
+            label={rail ? "Развернуть меню" : "Свернуть меню"}
+            position="right"
+            withArrow
+            disabled={!rail}
+          >
+            <NavLink
+              component="button"
+              type="button"
+              label={rail ? undefined : "Свернуть"}
+              aria-label={rail ? "Развернуть меню" : "Свернуть меню"}
+              aria-expanded={!rail}
+              leftSection={<ChevronIcon direction={rail ? "right" : "left"} />}
+              onClick={onToggleRail}
+              c="dimmed"
+              styles={{
+                root: {
+                  borderRadius: "var(--mantine-radius-md)",
+                  justifyContent: rail ? "center" : undefined,
+                },
+                section: rail ? { marginInlineEnd: 0 } : undefined,
+                label: { fontSize: "var(--mantine-font-size-sm)" },
+              }}
+            />
+          </Tooltip>
+        </Box>
+      </Stack>
     </Stack>
   );
 }
