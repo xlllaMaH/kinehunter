@@ -50,6 +50,7 @@ class Settings(BaseSettings):
     s3_read_key_id: str = ""
     s3_read_secret: SecretStr | None = None
     s3_presign_ttl_s: int = Field(default=3600, ge=60, le=86400)
+    s3_bucket_max_gb: int | None = Field(default=None, ge=1)
     s3_agent_uploads: bool = False
     s3_agent_key_id: str = ""
     s3_agent_secret: SecretStr | None = None
@@ -105,6 +106,11 @@ class Settings(BaseSettings):
             "MIN_FREE_SPACE_MB": self.agent_min_free_space_mb,
         }
         return {key: str(value) for key, value in raw.items() if value not in ("", None)}
+
+    @field_validator("s3_bucket_max_gb", mode="before")
+    @classmethod
+    def _empty_bucket_limit_is_unset(cls, value: object) -> object:
+        return None if isinstance(value, str) and not value.strip() else value
 
     @field_validator("credentials_key", "s3_read_secret", "s3_agent_secret", mode="before")
     @classmethod

@@ -85,6 +85,7 @@ services:
       COOKIE_SECURE: ${COOKIE_SECURE:-true}
       S3_ENDPOINT: ${S3_ENDPOINT:-http://garage:3900}
       S3_BUCKET: ${S3_BUCKET:-videos}
+      S3_BUCKET_MAX_GB: ${S3_BUCKET_MAX_GB:-50}
       S3_READ_KEY_ID: ${S3_READ_KEY_ID:-}
       S3_READ_SECRET: ${S3_READ_SECRET:-}
       S3_AGENT_UPLOADS: ${AGENT_S3_ENDPOINT:+true}

@@ -13,7 +13,7 @@ from shared.s3 import presign_get
 
 from coordinator.api.deps import RequireOperator, RequireViewer, SessionDep
 from coordinator.api.errors import ApiError
-from coordinator.api.schemas import MediaOut, MediaPage, MediaPlayOut
+from coordinator.api.schemas import MediaOut, MediaPage, MediaPlayOut, StorageOut
 from coordinator.config import Settings
 from coordinator.db.repo import media as media_repo
 from coordinator.services import storage
@@ -67,6 +67,19 @@ async def list_media(
     settings: Settings = request.app.state.settings
     return MediaPage(
         items=[_out(r, settings) for r in rows], total=total, limit=limit, offset=offset
+    )
+
+
+@router.get("/storage", dependencies=[RequireViewer], response_model=StorageOut)
+async def storage_usage(request: Request, session: SessionDep) -> StorageOut:
+    """Сколько места занимают видео в хранилище и какой у него потолок (любая роль)."""
+    videos, used = await media_repo.storage_usage(session)
+    settings: Settings = request.app.state.settings
+    limit = settings.s3_bucket_max_gb
+    return StorageOut(
+        used_bytes=used,
+        total_bytes=None if limit is None else limit * 1024**3,
+        videos=videos,
     )
 
 

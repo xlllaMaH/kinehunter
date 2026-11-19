@@ -1,16 +1,33 @@
-import { Anchor, Badge, Button, Divider, Group, Modal, Stack, Text, TextInput } from "@mantine/core";
+import {
+  Anchor,
+  Badge,
+  Button,
+  Divider,
+  Group,
+  Modal,
+  Stack,
+  Text,
+  TextInput,
+  Tooltip,
+} from "@mantine/core";
 import { useDisclosure } from "@mantine/hooks";
 import { useState } from "react";
 import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
 
 import { Can } from "../auth/Can";
-import { formatAgo, formatBytes, formatDateTime, formatInt, formatNumber } from "../format";
+import {
+  formatAgo,
+  formatBytes,
+  formatDateTime,
+  formatInt,
+  formatNumber,
+} from "../format";
 import { WORKER_STATUS, view } from "../labels";
 import { positive, toInt } from "../jobs/createBody";
 import type { LiveWorker } from "../stream/types";
 import { useNow } from "../useNow";
-import { usePatchWorker, useRotateToken } from "./queries";
+import { useDeleteWorker, usePatchWorker, useRotateToken } from "./queries";
 
 function Row({ label, children }: { label: string; children: ReactNode }) {
   return (
@@ -37,7 +54,9 @@ function Section({ title, children }: { title: string; children: ReactNode }) {
 function ThreadsForm({ worker }: { worker: LiveWorker }) {
   const patch = usePatchWorker(worker.id);
   const [value, setValue] = useState(String(worker.threads));
-  const problem = positive("Потоки", value, true) ?? (value.trim() === "" ? "Введите число" : null);
+  const problem =
+    positive("Потоки", value, true) ??
+    (value.trim() === "" ? "Введите число" : null);
   const changed = toInt(value) !== worker.threads;
   return (
     <Group align="flex-end" gap="xs" wrap="nowrap">
@@ -63,7 +82,9 @@ function ThreadsForm({ worker }: { worker: LiveWorker }) {
 function Controls({ worker }: { worker: LiveWorker }) {
   const patch = usePatchWorker(worker.id);
   const rotate = useRotateToken(worker.id);
+  const remove = useDeleteWorker(worker.id);
   const [confirming, { open, close }] = useDisclosure();
+  const [deleting, { open: openDelete, close: closeDelete }] = useDisclosure();
   const disabled = worker.status === "disabled";
   return (
     <Section title="Управление">
@@ -83,12 +104,36 @@ function Controls({ worker }: { worker: LiveWorker }) {
               Сменить токен
             </Button>
           </Can>
+          <Can min="admin">
+            <Tooltip
+              label="Работающего агента удалить нельзя: сначала отключите его или остановите службу на сервере"
+              disabled={worker.status !== "online"}
+              multiline
+              w={260}
+            >
+              <span>
+                <Button
+                  variant="light"
+                  color="red"
+                  disabled={worker.status === "online"}
+                  onClick={openDelete}
+                >
+                  Удалить агента
+                </Button>
+              </span>
+            </Tooltip>
+          </Can>
         </Group>
       </Stack>
-      <Modal opened={confirming} onClose={close} title="Сменить токен агента?" centered>
+      <Modal
+        opened={confirming}
+        onClose={close}
+        title="Сменить токен агента?"
+        centered
+      >
         <Text size="sm">
-          Агент {worker.name} получит новый токен со следующим heartbeat. Прежний токен проработает ещё
-          несколько секунд.
+          Агент {worker.name} получит новый токен со следующим heartbeat.
+          Прежний токен проработает ещё несколько секунд.
         </Text>
         <Group justify="flex-end" mt="md">
           <Button variant="default" onClick={close}>
@@ -105,12 +150,48 @@ function Controls({ worker }: { worker: LiveWorker }) {
           </Button>
         </Group>
       </Modal>
+      <Modal
+        opened={deleting}
+        onClose={closeDelete}
+        title="Удалить агента?"
+        centered
+      >
+        <Stack gap="xs">
+          <Text size="sm">
+            Запись агента {worker.name} будет удалена из системы. Видео,
+            результаты и задания останутся.
+          </Text>
+          <Text size="sm" c="dimmed">
+            Если служба агента на его сервере ещё работает, она зарегистрируется
+            заново. Чтобы агент не вернулся, остановите её на сервере: sudo
+            systemctl disable --now vd-agent.
+          </Text>
+        </Stack>
+        <Group justify="flex-end" mt="md">
+          <Button variant="default" onClick={closeDelete}>
+            Отмена
+          </Button>
+          <Button
+            color="red"
+            loading={remove.isPending}
+            onClick={() => remove.mutate(undefined, { onSuccess: closeDelete })}
+          >
+            Удалить
+          </Button>
+        </Group>
+      </Modal>
     </Section>
   );
 }
 
 /** Всё об агенте, что не влезает в короткую карточку: состояние, чем занят, ресурсы и управление. */
-export function AgentDetails({ worker, version }: { worker: LiveWorker; version: string | null }) {
+export function AgentDetails({
+  worker,
+  version,
+}: {
+  worker: LiveWorker;
+  version: string | null;
+}) {
   const now = useNow();
   const status = view(WORKER_STATUS, worker.status);
   const r = worker.resources;
@@ -133,7 +214,8 @@ export function AgentDetails({ worker, version }: { worker: LiveWorker; version:
         <Row label="Блоков в работе">{formatInt(worker.leased_chunks)}</Row>
         <Row label="Загрузок">{formatInt(worker.downloads)}</Row>
         <Row label="Последний heartbeat">
-          {formatDateTime(worker.last_heartbeat)} ({formatAgo(worker.last_heartbeat, now)})
+          {formatDateTime(worker.last_heartbeat)} (
+          {formatAgo(worker.last_heartbeat, now)})
         </Row>
       </Section>
 
@@ -147,12 +229,18 @@ export function AgentDetails({ worker, version }: { worker: LiveWorker; version:
         ) : (
           work.map((w) => (
             <Stack key={w.job_id} gap={2}>
-              <Anchor component={Link} to={`/jobs/${w.job_id}`} size="sm" fw={500}>
+              <Anchor
+                component={Link}
+                to={`/jobs/${w.job_id}`}
+                size="sm"
+                fw={500}
+              >
                 {w.job_name}
               </Anchor>
               {w.chunks.map((c) => (
                 <Text key={c.start} size="xs" c="dimmed">
-                  Блок id {formatInt(c.start)} – {formatInt(c.end)}: {formatInt(c.ids_done)} из {formatInt(c.ids_total)}
+                  Блок id {formatInt(c.start)} – {formatInt(c.end)}:{" "}
+                  {formatInt(c.ids_done)} из {formatInt(c.ids_total)}
                 </Text>
               ))}
               {w.downloads > 0 && (
@@ -169,19 +257,28 @@ export function AgentDetails({ worker, version }: { worker: LiveWorker; version:
       <Divider />
 
       <Section title="Ресурсы">
-        <Row label="Свободно для видео">{formatBytes(r?.disk_free ?? worker.disk_free)}</Row>
+        <Row label="Свободно для видео">
+          {formatBytes(r?.disk_free ?? worker.disk_free)}
+        </Row>
         <Row label="Нагрузка (1 / 5 / 15 мин)">
-          {r?.load_avg ? r.load_avg.map((x) => formatNumber(x)).join(" / ") : "нет данных"}
+          {r?.load_avg
+            ? r.load_avg.map((x) => formatNumber(x)).join(" / ")
+            : "нет данных"}
         </Row>
         <Row label="Подкачка">
-          {r?.swap_used == null ? "нет данных" : `${formatBytes(r.swap_used)} из ${formatBytes(r.swap_total)}`}
+          {r?.swap_used == null
+            ? "нет данных"
+            : `${formatBytes(r.swap_used)} из ${formatBytes(r.swap_total)}`}
         </Row>
         <Row label="Сеть: отправлено / получено">
-          {r?.net_bytes_sent == null ? "нет данных" : `${formatBytes(r.net_bytes_sent)} / ${formatBytes(r.net_bytes_recv)}`}
+          {r?.net_bytes_sent == null
+            ? "нет данных"
+            : `${formatBytes(r.net_bytes_sent)} / ${formatBytes(r.net_bytes_recv)}`}
         </Row>
         <Text size="xs" c="dimmed">
-          Память это память контейнера агента (лимит задаётся в Docker). Диск это место, где лежат скачанные
-          видео: когда свободного меньше порога, агент не берёт новые блоки.
+          Память это память контейнера агента (лимит задаётся в Docker). Диск
+          это место, где лежат скачанные видео: когда свободного меньше порога,
+          агент не берёт новые блоки.
         </Text>
       </Section>
 

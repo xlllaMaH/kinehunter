@@ -372,6 +372,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/media/storage": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Storage Usage
+         * @description Сколько места занимают видео в хранилище и какой у него потолок (любая роль).
+         */
+        get: operations["storage_usage_api_media_storage_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/media/{external_id}": {
         parameters: {
             query?: never;
@@ -574,7 +594,12 @@ export interface paths {
         get?: never;
         put?: never;
         post?: never;
-        delete?: never;
+        /**
+         * Delete Worker
+         * @description Удаляет запись агента (только admin). Работающего (online) агента удалить нельзя: сначала
+         *     остановите службу на его сервере или отключите его. Видео и результаты остаются.
+         */
+        delete: operations["delete_worker_api_workers__worker_id__delete"];
         options?: never;
         head?: never;
         /**
@@ -1599,6 +1624,18 @@ export interface components {
          * @enum {string}
          */
         ServerStatus: "new" | "checked" | "deploying" | "deployed" | "failed";
+        /**
+         * StorageOut
+         * @description Занятое место в хранилище видео: по размерам видео из каталога (превью не считаются).
+         */
+        StorageOut: {
+            /** Used Bytes */
+            used_bytes: number;
+            /** Total Bytes */
+            total_bytes: number | null;
+            /** Videos */
+            videos: number;
+        };
         /** TrustHostKeyRequest */
         TrustHostKeyRequest: {
             /** Fingerprint */
@@ -2413,6 +2450,37 @@ export interface operations {
             };
         };
     };
+    storage_usage_api_media_storage_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: {
+                access_token?: string | null;
+            };
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StorageOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     get_media_api_media__external_id__get: {
         parameters: {
             query?: never;
@@ -2830,6 +2898,37 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["WorkerOut"][];
                 };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    delete_worker_api_workers__worker_id__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                worker_id: number;
+            };
+            cookie?: {
+                access_token?: string | null;
+            };
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description Validation Error */
             422: {
