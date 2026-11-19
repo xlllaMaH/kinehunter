@@ -69,6 +69,15 @@ def test_agents_get_the_public_address_and_uploads_are_always_on() -> None:
     env = SERVICES["coordinator"]["environment"]
     assert env["AGENT_COORDINATOR_URL"].startswith("${SERVER_URL:?")
     assert env["S3_AGENT_UPLOADS"] == "true"
+    # значения по умолчанию для агентов доходят до координатора (пустое поле формы не значит мок)
+    for name in (
+        "AGENT_TARGET_BASE_URL",
+        "AGENT_ALLOWED_TARGET_HOSTS",
+        "AGENT_DOWNLOAD_MAX_HEIGHT",
+        "AGENT_STORAGE_LIMIT_MB",
+        "AGENT_MIN_FREE_SPACE_MB",
+    ):
+        assert env[name] == "${" + name + ":-}"
 
 
 def test_grafana_serves_from_the_sub_path_that_nginx_proxies() -> None:

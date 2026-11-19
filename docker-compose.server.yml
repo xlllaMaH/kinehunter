@@ -32,6 +32,13 @@ services:
       AGENT_COORDINATOR_URL: ${SERVER_URL:?задай SERVER_URL в .env, например https://frolteam.ru}
       S3_AGENT_UPLOADS: "true"
       MIN_FREE_SPACE_MB: ${MIN_FREE_SPACE_MB:-4000}
+      # Настройки по умолчанию для агентов, которых развёртывают со страницы «Серверы»: подставляются,
+      # если поле в форме пустое (значение из формы главнее). Без них пустое поле значило бы мок.
+      AGENT_TARGET_BASE_URL: ${AGENT_TARGET_BASE_URL:-}
+      AGENT_ALLOWED_TARGET_HOSTS: ${AGENT_ALLOWED_TARGET_HOSTS:-}
+      AGENT_DOWNLOAD_MAX_HEIGHT: ${AGENT_DOWNLOAD_MAX_HEIGHT:-}
+      AGENT_STORAGE_LIMIT_MB: ${AGENT_STORAGE_LIMIT_MB:-}
+      AGENT_MIN_FREE_SPACE_MB: ${AGENT_MIN_FREE_SPACE_MB:-}
 
   # Встроенный стенд (мок, агенты, их метрики, демо-хосты): только в профиле `stand`.
   # `!override` заменяет список профилей, а не дописывает к нему (иначе observability их включил бы).

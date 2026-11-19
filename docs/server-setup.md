@@ -191,6 +191,24 @@ ssh -t deploy@<адрес wrk-node-N> "sudo bash ~/prepare-worker.sh"
 | Лимит места, МБ | `18000` (диск 30 ГБ, система и временные файлы остаются) |
 | Порог свободного, МБ | `4000` |
 
+Поля «Адрес сайта», «Разрешённые хосты», «Высота кадра», «Лимит места» и «Порог свободного» можно
+оставить пустыми: тогда координатор подставит значения из `.env` сервера (`AGENT_TARGET_BASE_URL`,
+`AGENT_ALLOWED_TARGET_HOSTS`, `AGENT_DOWNLOAD_MAX_HEIGHT`, `AGENT_STORAGE_LIMIT_MB`,
+`AGENT_MIN_FREE_SPACE_MB`). Значение, введённое в форму, главнее.
+
+Если `.env` создан до этой версии, в нём этих строк нет, и `make up-server` остановится и подскажет.
+Допиши их в конец `.env` на сервере (откройте `nano .env` и вставьте):
+
+```
+AGENT_TARGET_BASE_URL=https://kinescope.io
+AGENT_ALLOWED_TARGET_HOSTS=kinescope.io,*.kinescopecdn.net
+AGENT_DOWNLOAD_MAX_HEIGHT=144
+AGENT_STORAGE_LIMIT_MB=18000
+AGENT_MIN_FREE_SPACE_MB=4000
+```
+
+Затем `make up-server`. Уже развёрнутому агенту настройки поменяются только после **Развернуть** заново.
+
 Затем для каждого сервера по порядку: **Проверить** (Python, systemd, sudo, ffmpeg; сверь
 отпечаток SSH с настоящим и нажми **Подтвердить отпечаток**) → **Развернуть**. Агент
 регистрируется сам, на странице **Агенты** он станет `online`. Агентам координатор кладёт адрес

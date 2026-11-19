@@ -63,6 +63,11 @@ def validate_access(access: ServerAccess) -> None:
         ) from None
 
 
+def effective_agent_settings(settings: Settings, own: dict[str, Any] | None) -> dict[str, str]:
+    """Настройки агента для agent.env: умолчания из .env, поверх них значения сервера."""
+    return validate_agent_settings({**settings.agent_defaults, **(own or {})})
+
+
 def validate_agent_settings(raw: dict[str, Any]) -> dict[str, str]:
     try:
         return unit.validate_agent_settings(dict(raw))
@@ -275,7 +280,7 @@ async def run_deploy(
             assert server is not None
             target = target_of(server, box)
             pinned = server.host_key or ""
-            env_settings = validate_agent_settings(server.agent_settings or {})
+            env_settings = effective_agent_settings(settings, server.agent_settings)
             env = unit.AgentEnv(
                 name=server.name,
                 threads=server.threads,

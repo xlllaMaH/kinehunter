@@ -61,6 +61,14 @@ class Settings(BaseSettings):
     agent_coordinator_url: str = "https://proxy:8443"
     agent_ca_file: Path | None = Path("/certs/agent-ca.crt")
     agent_dist_dir: Path = Path("/app/agent-dist")
+    # Настройки по умолчанию для агентов, развёрнутых по SSH (этап 12): подставляются в agent.env,
+    # если соответствующее поле в форме «Добавить сервер» пустое; значение из формы главнее.
+    # Пустое значение = не задано (тогда агент берёт свой дефолт из кода, то есть мок).
+    agent_target_base_url: str = ""
+    agent_allowed_target_hosts: str = ""
+    agent_download_max_height: int | None = None
+    agent_storage_limit_mb: int | None = None
+    agent_min_free_space_mb: int | None = None
     # Сколько ждать, пока развёрнутый агент зарегистрируется и пришлёт heartbeat
     deploy_register_timeout_s: float = Field(default=90.0, gt=0)
     # Хранилище видео (этап 11). Координатор только подписывает ссылки на чтение,
@@ -124,6 +132,29 @@ class Settings(BaseSettings):
     def _empty_flag_is_off(cls, value: object) -> object:
         # compose подставляет пустую строку, когда AGENT_S3_ENDPOINT не задан (стенд без хранилища)
         return False if isinstance(value, str) and not value.strip() else value
+
+    @field_validator(
+        "agent_download_max_height",
+        "agent_storage_limit_mb",
+        "agent_min_free_space_mb",
+        mode="before",
+    )
+    @classmethod
+    def _empty_number_is_unset(cls, value: object) -> object:
+        # пустая строка из compose или .env значит «не задано»
+        return None if isinstance(value, str) and not value.strip() else value
+
+    @property
+    def agent_defaults(self) -> dict[str, str]:
+        """Заданные настройки по умолчанию для агентов в виде ключей agent.env."""
+        raw: dict[str, object] = {
+            "TARGET_BASE_URL": self.agent_target_base_url.strip(),
+            "ALLOWED_TARGET_HOSTS": self.agent_allowed_target_hosts.strip(),
+            "DOWNLOAD_MAX_HEIGHT": self.agent_download_max_height,
+            "STORAGE_LIMIT_MB": self.agent_storage_limit_mb,
+            "MIN_FREE_SPACE_MB": self.agent_min_free_space_mb,
+        }
+        return {key: str(value) for key, value in raw.items() if value not in ("", None)}
 
     @field_validator("credentials_key", "s3_read_secret", "s3_agent_secret", mode="before")
     @classmethod

@@ -56,6 +56,15 @@ umask 077
   echo
   echo "# Порог свободного места агента, МБ: ниже него блоки ему не выдаются"
   echo "MIN_FREE_SPACE_MB=4000"
+  echo
+  echo "# Настройки по умолчанию для агентов (страница «Серверы»): подставляются, если поле в форме"
+  echo "# пустое; значение из формы главнее. Без них пустое поле значило бы мок, которого здесь нет."
+  echo "AGENT_TARGET_BASE_URL=https://kinescope.io"
+  echo "AGENT_ALLOWED_TARGET_HOSTS=kinescope.io,*.kinescopecdn.net"
+  echo "AGENT_DOWNLOAD_MAX_HEIGHT=144"
+  echo "# диск агента 30 ГБ: 18 ГБ под файлы, остальное система и временные файлы"
+  echo "AGENT_STORAGE_LIMIT_MB=18000"
+  echo "AGENT_MIN_FREE_SPACE_MB=4000"
 } >"$FILE"
 chmod 600 "$FILE"
 echo "init-env: created $FILE for https://$HOST (secrets are random and not printed)"
