@@ -89,6 +89,10 @@ def test_grafana_serves_from_the_sub_path_that_nginx_proxies() -> None:
     assert "proxy_pass http://$grafana;" in block  # путь передаётся как есть
     assert "Upgrade" in block and "$connection_upgrade" in block
     assert "map $http_upgrade $connection_upgrade" in NGINX
+    # /grafana без слэша не должен падать во фронт: редирект на /grafana/
+    redirect = NGINX[NGINX.index("location = /grafana {") :].split("}")[0]
+    assert "return 301 /grafana/;" in redirect
+    assert "absolute_redirect off;" in redirect  # иначе в Location попадёт внутренний порт 8443
 
 
 def test_prometheus_on_the_server_scrapes_only_what_it_can_reach() -> None:
