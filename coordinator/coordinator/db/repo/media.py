@@ -153,6 +153,14 @@ async def get(session: AsyncSession, external_id: int) -> MediaRow | None:
     return None
 
 
+async def storage_usage(session: AsyncSession) -> tuple[int, int]:
+    """Сколько видео в хранилище и сколько байт они занимают (по таблице `media`)."""
+    row = (
+        await session.execute(select(func.count(Media.id), func.coalesce(func.sum(Media.size), 0)))
+    ).one()
+    return int(row[0]), int(row[1])
+
+
 async def get_stored(session: AsyncSession, external_id: int) -> Media | None:
     """Строка таблицы media (для удаления): только то, что уже в хранилище."""
     return await session.scalar(select(Media).where(Media.external_id == external_id))

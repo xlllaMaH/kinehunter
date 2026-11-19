@@ -109,6 +109,8 @@ services:
       # ключом. Без ключей просмотр выключен.
       S3_ENDPOINT: ${S3_ENDPOINT:-http://garage:3900}
       S3_BUCKET: ${S3_BUCKET:-videos}
+      # потолок бакета, ГБ: знаменатель полоски «хранилище занято» (как у garage-init)
+      S3_BUCKET_MAX_GB: ${S3_BUCKET_MAX_GB:-50}
       S3_READ_KEY_ID: ${S3_READ_KEY_ID:-}
       S3_READ_SECRET: ${S3_READ_SECRET:-}
       # Агентам на серверах (деплой по SSH) передаётся агентский ключ и адрес /s3 на nginx; только
