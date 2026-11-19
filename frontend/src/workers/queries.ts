@@ -24,7 +24,12 @@ export function usePatchWorker(workerId: number) {
   const queryClient = useQueryClient();
   return useMutation({
     mutationFn: (body: components["schemas"]["WorkerPatchRequest"]) =>
-      unwrap(api.PATCH("/api/workers/{worker_id}", { params: { path: { worker_id: workerId } }, body })),
+      unwrap(
+        api.PATCH("/api/workers/{worker_id}", {
+          params: { path: { worker_id: workerId } },
+          body,
+        }),
+      ),
     onSuccess: (_data, body) => {
       showSuccess(
         body.enabled === false
@@ -43,8 +48,32 @@ export function usePatchWorker(workerId: number) {
 export function useRotateToken(workerId: number) {
   return useMutation({
     mutationFn: () =>
-      unwrap(api.POST("/api/workers/{worker_id}/rotate-token", { params: { path: { worker_id: workerId } } })),
-    onSuccess: () => showSuccess("Токен заменён: агент получит новый со следующим heartbeat"),
+      unwrap(
+        api.POST("/api/workers/{worker_id}/rotate-token", {
+          params: { path: { worker_id: workerId } },
+        }),
+      ),
+    onSuccess: () =>
+      showSuccess("Токен заменён: агент получит новый со следующим heartbeat"),
+    onError: (error) => showError(error),
+  });
+}
+
+/** Удаление агента (admin): запись и привязки, видео и результаты остаются. Работающего агента
+ * сервер не удаляет (409): сначала остановите службу на сервере или отключите агента. */
+export function useDeleteWorker(workerId: number) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: () =>
+      unwrap(
+        api.DELETE("/api/workers/{worker_id}", {
+          params: { path: { worker_id: workerId } },
+        }),
+      ),
+    onSuccess: () => {
+      showSuccess("Агент удалён");
+      void queryClient.invalidateQueries({ queryKey: workerKeys.all });
+    },
     onError: (error) => showError(error),
   });
 }
