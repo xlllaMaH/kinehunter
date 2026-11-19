@@ -35,6 +35,7 @@ ACTIONS: dict[tuple[str, str], str] = {
     ("DELETE", "/api/jobs/{job_id}/workers/{worker_id}"): "job.worker_unassign",
     ("GET", "/api/jobs/{job_id}/items"): "job.export",
     ("PATCH", "/api/workers/{worker_id}"): "worker.update",
+    ("DELETE", "/api/workers/{worker_id}"): "worker.delete",
     ("POST", "/api/workers/{worker_id}/rotate-token"): "worker.rotate_token",
     ("POST", "/api/servers"): "server.create",
     ("PATCH", "/api/servers/{server_id}"): "server.update",
