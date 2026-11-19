@@ -42,6 +42,12 @@ class Garage:
 
 @pytest.fixture(scope="module")
 def garage() -> Iterator[Garage]:
+    try:
+        import docker
+
+        docker.from_env().ping()
+    except Exception:
+        pytest.skip("Docker is not available")
     container = (
         DockerContainer(IMAGE)
         .with_exposed_ports(3900, 3903)

@@ -9,8 +9,65 @@ from collections.abc import Callable
 from typing import Any
 
 import asyncssh
+import pytest
 
 Reply = tuple[str, str, int]  # stdout, stderr, код возврата
+
+
+_LOOPBACK_SSH_WORKS: bool | None = None  # результат самопроверки, одна на процесс
+
+
+async def _skip_if_loopback_ssh_is_broken() -> None:
+    """Пропускает тест, если на этой машине вход по SSH внутри процесса не проходит.
+
+    На одном из CI-раннеров аутентификация к локальному asyncssh-серверу зависала до тайм-аута
+    (в чистом контейнере python:3.12 те же тесты проходят). Тогда тесты клиента SSH не говорят
+    ничего о коде, и их лучше пропустить явно, чем получить красный пайплайн. Проверка делается
+    один раз: поднимает минимальный сервер и входит на него с паролем за 3 секунды.
+    """
+    global _LOOPBACK_SSH_WORKS
+    if _LOOPBACK_SSH_WORKS is None:
+        server = await asyncssh.create_server(
+            lambda: _ProbeAuth(),
+            "127.0.0.1",
+            0,
+            server_host_keys=[asyncssh.generate_private_key("ssh-ed25519")],
+            process_factory=lambda process: process.exit(0),
+            encoding=None,
+        )
+        try:
+            port = server.sockets[0].getsockname()[1]
+            async with asyncssh.connect(
+                "127.0.0.1",
+                port,
+                username="probe",
+                password="probe",
+                known_hosts=None,
+                config=None,
+                agent_path=None,
+                client_keys=None,
+                preferred_auth="password",
+                login_timeout=3,
+            ):
+                _LOOPBACK_SSH_WORKS = True
+        except (OSError, TimeoutError, asyncssh.Error):
+            _LOOPBACK_SSH_WORKS = False
+        finally:
+            server.close()
+            await server.wait_closed()
+    if not _LOOPBACK_SSH_WORKS:
+        pytest.skip("login to a local asyncssh server does not complete on this machine")
+
+
+class _ProbeAuth(asyncssh.SSHServer):
+    def begin_auth(self, username: str) -> bool:
+        return True
+
+    def password_auth_supported(self) -> bool:
+        return True
+
+    def validate_password(self, username: str, password: str) -> bool:
+        return True
 
 
 class _Auth(asyncssh.SSHServer):
@@ -106,6 +163,7 @@ class FakeSshd:
         process.exit(0)
 
     async def start(self) -> "FakeSshd":
+        await _skip_if_loopback_ssh_is_broken()
         self._server = await asyncssh.create_server(
             lambda: _Auth(self),
             "127.0.0.1",
