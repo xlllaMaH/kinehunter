@@ -38,6 +38,11 @@ class Settings(BaseSettings):
     agent_coordinator_url: str = "https://proxy:8443"
     agent_ca_file: Path | None = Path("/certs/agent-ca.crt")
     agent_dist_dir: Path = Path("/app/agent-dist")
+    agent_target_base_url: str = ""
+    agent_allowed_target_hosts: str = ""
+    agent_download_max_height: int | None = None
+    agent_storage_limit_mb: int | None = None
+    agent_min_free_space_mb: int | None = None
     deploy_register_timeout_s: float = Field(default=90.0, gt=0)
     s3_endpoint: str = ""
     s3_bucket: str = "videos"
@@ -78,6 +83,28 @@ class Settings(BaseSettings):
     @classmethod
     def _empty_flag_is_off(cls, value: object) -> object:
         return False if isinstance(value, str) and not value.strip() else value
+
+    @field_validator(
+        "agent_download_max_height",
+        "agent_storage_limit_mb",
+        "agent_min_free_space_mb",
+        mode="before",
+    )
+    @classmethod
+    def _empty_number_is_unset(cls, value: object) -> object:
+        return None if isinstance(value, str) and not value.strip() else value
+
+    @property
+    def agent_defaults(self) -> dict[str, str]:
+        """Заданные настройки по умолчанию для агентов в виде ключей agent.env."""
+        raw: dict[str, object] = {
+            "TARGET_BASE_URL": self.agent_target_base_url.strip(),
+            "ALLOWED_TARGET_HOSTS": self.agent_allowed_target_hosts.strip(),
+            "DOWNLOAD_MAX_HEIGHT": self.agent_download_max_height,
+            "STORAGE_LIMIT_MB": self.agent_storage_limit_mb,
+            "MIN_FREE_SPACE_MB": self.agent_min_free_space_mb,
+        }
+        return {key: str(value) for key, value in raw.items() if value not in ("", None)}
 
     @field_validator("credentials_key", "s3_read_secret", "s3_agent_secret", mode="before")
     @classmethod

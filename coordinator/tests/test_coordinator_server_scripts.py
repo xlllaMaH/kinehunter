@@ -176,3 +176,24 @@ def test_create_user_refuses_to_run_without_root() -> None:
     result = _bash(CREATE_USER, "deploy", env={})
     assert result.returncode == 1
     assert "root" in result.stderr
+
+
+def test_init_env_sets_real_site_defaults_for_agents(tmp_path: Path) -> None:
+    env_file = tmp_path / ".env"
+    assert _bash(INIT, "frolteam.ru", env={"ENV_FILE": str(env_file)}).returncode == 0
+    values = _read(env_file)
+    assert values["AGENT_TARGET_BASE_URL"] == "https://kinescope.io"
+    assert values["AGENT_ALLOWED_TARGET_HOSTS"] == "kinescope.io,*.kinescopecdn.net"
+    assert values["AGENT_DOWNLOAD_MAX_HEIGHT"] == "144"
+    assert values["AGENT_STORAGE_LIMIT_MB"] == "18000"
+    assert values["AGENT_MIN_FREE_SPACE_MB"] == "4000"
+
+
+def test_preflight_demands_the_agent_site_defaults(tmp_path: Path) -> None:
+    env = _prepared(tmp_path, "frolteam.ru")
+    env_file = Path(env["ENV_FILE"])
+    text = env_file.read_text(encoding="utf-8")
+    env_file.write_text(re.sub(r"(?m)^AGENT_TARGET_BASE_URL=.*$", "", text), encoding="utf-8")
+    result = _bash(PREFLIGHT, env=env)
+    assert result.returncode == 1
+    assert "AGENT_TARGET_BASE_URL" in result.stderr

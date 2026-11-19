@@ -193,3 +193,62 @@ def test_agent_s3_goes_through_the_proxy_and_signs_the_storage_host() -> None:
 def test_an_empty_uploads_flag_from_compose_means_off_and_does_not_break_startup() -> None:
     assert make(DATABASE_URL=DB_URL, S3_AGENT_UPLOADS="").s3_agent_uploads is False
     assert make(DATABASE_URL=DB_URL, S3_AGENT_UPLOADS="true").s3_agent_uploads is True
+
+
+def test_agent_defaults_are_empty_unless_set() -> None:
+    assert make(DATABASE_URL=DB_URL).agent_defaults == {}
+    blank = make(
+        DATABASE_URL=DB_URL,
+        AGENT_TARGET_BASE_URL="",
+        AGENT_ALLOWED_TARGET_HOSTS=" ",
+        AGENT_DOWNLOAD_MAX_HEIGHT="",
+        AGENT_STORAGE_LIMIT_MB="",
+        AGENT_MIN_FREE_SPACE_MB="",
+    )
+    assert blank.agent_defaults == {}
+
+
+def test_agent_defaults_become_agent_env_keys() -> None:
+    settings = make(
+        DATABASE_URL=DB_URL,
+        AGENT_TARGET_BASE_URL="https://kinescope.io",
+        AGENT_ALLOWED_TARGET_HOSTS="kinescope.io,*.kinescopecdn.net",
+        AGENT_DOWNLOAD_MAX_HEIGHT="144",
+        AGENT_STORAGE_LIMIT_MB="18000",
+        AGENT_MIN_FREE_SPACE_MB="0",
+    )
+    assert settings.agent_defaults == {
+        "TARGET_BASE_URL": "https://kinescope.io",
+        "ALLOWED_TARGET_HOSTS": "kinescope.io,*.kinescopecdn.net",
+        "DOWNLOAD_MAX_HEIGHT": "144",
+        "STORAGE_LIMIT_MB": "18000",
+        "MIN_FREE_SPACE_MB": "0",
+    }
+
+
+def test_a_value_from_the_server_form_beats_the_default() -> None:
+    from coordinator.services.servers import effective_agent_settings
+
+    settings = make(
+        DATABASE_URL=DB_URL,
+        AGENT_TARGET_BASE_URL="https://kinescope.io",
+        AGENT_DOWNLOAD_MAX_HEIGHT="144",
+        AGENT_STORAGE_LIMIT_MB="18000",
+    )
+    merged = effective_agent_settings(settings, {"DOWNLOAD_MAX_HEIGHT": 720})
+    assert merged == {
+        "TARGET_BASE_URL": "https://kinescope.io",
+        "DOWNLOAD_MAX_HEIGHT": "720",
+        "STORAGE_LIMIT_MB": "18000",
+    }
+    assert effective_agent_settings(settings, None)["TARGET_BASE_URL"] == "https://kinescope.io"
+
+
+def test_a_bad_default_is_caught_when_the_agent_env_is_built() -> None:
+    from coordinator.services.servers import ServerFlowError, effective_agent_settings
+
+    bad = make(DATABASE_URL=DB_URL, AGENT_TARGET_BASE_URL="ftp://example.com")
+    with pytest.raises(ServerFlowError):
+        effective_agent_settings(bad, {})
+    with pytest.raises(ValidationError):
+        make(DATABASE_URL=DB_URL, AGENT_DOWNLOAD_MAX_HEIGHT="abc")
