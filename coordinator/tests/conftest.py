@@ -1,3 +1,3 @@
-from coordinator_stack import api, migrated, session, stack
+from coordinator_stack import api, migrated, migrated_template, session, stack
 
-__all__ = ["api", "migrated", "session", "stack"]
+__all__ = ["api", "migrated", "migrated_template", "session", "stack"]

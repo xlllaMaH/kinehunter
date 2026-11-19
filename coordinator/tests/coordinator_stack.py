@@ -58,29 +58,55 @@ def stack() -> Iterator[Stack]:
         )
 
 
-def _create_database(admin_url: str, name: str) -> None:
+TEMPLATE_DATABASE = "t_migrated_template"
+
+
+def _create_database(admin_url: str, name: str, template: str | None = None) -> None:
     async def run() -> None:
         engine = create_engine(admin_url).execution_options(isolation_level="AUTOCOMMIT")
         try:
             async with engine.connect() as conn:
-                await conn.execute(text(f'CREATE DATABASE "{name}"'))
+                suffix = f' TEMPLATE "{template}"' if template else ""
+                await conn.execute(text(f'CREATE DATABASE "{name}"{suffix}'))
         finally:
             await engine.dispose()
 
     asyncio.run(run())
 
 
+def _database_url(stack: Stack, name: str) -> str:
+    return stack.database_url.rsplit("/", 1)[0] + "/" + name
+
+
+@pytest.fixture(scope="session")
+def migrated_template(stack: Stack) -> str:
+    """Шаблонная база: миграции применяются один раз на весь прогон, модули копируют её.
+
+    Применение всех миграций заново для каждого тестового модуля занимало около 40% прогона.
+    `CREATE DATABASE ... TEMPLATE` копирует готовую схему за доли секунды.
+    """
+    _create_database(stack.database_url, TEMPLATE_DATABASE)
+    with pytest.MonkeyPatch.context() as env:
+        env.setenv("DATABASE_URL", _database_url(stack, TEMPLATE_DATABASE))
+        env.setenv("REDIS_URL", stack.redis_url)
+        get_settings.cache_clear()
+        command.upgrade(Config(str(ALEMBIC_INI)), "head")
+        get_settings.cache_clear()
+    return TEMPLATE_DATABASE
+
+
 @pytest.fixture(scope="module")
-def migrated(stack: Stack, request: pytest.FixtureRequest) -> Iterator[Stack]:
-    """Чистая база модуля с применёнными миграциями. Alembic берёт URL из окружения, как в проде."""
+def migrated(
+    stack: Stack, migrated_template: str, request: pytest.FixtureRequest
+) -> Iterator[Stack]:
+    """Чистая база модуля с миграциями (копия шаблона). Alembic берёт URL из окружения."""
     name = "t_" + re.sub(r"\W", "_", request.module.__name__.lower())
-    _create_database(stack.database_url, name)
-    database_url = stack.database_url.rsplit("/", 1)[0] + "/" + name
+    _create_database(stack.database_url, name, template=migrated_template)
+    database_url = _database_url(stack, name)
     with pytest.MonkeyPatch.context() as env:
         env.setenv("DATABASE_URL", database_url)
         env.setenv("REDIS_URL", stack.redis_url)
         get_settings.cache_clear()
-        command.upgrade(Config(str(ALEMBIC_INI)), "head")
         yield Stack(database_url=database_url, redis_url=stack.redis_url)
         get_settings.cache_clear()
 
