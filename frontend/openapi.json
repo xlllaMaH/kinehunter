@@ -1649,6 +1649,56 @@
         }
       }
     },
+    "/api/media/storage": {
+      "get": {
+        "tags": [
+          "media"
+        ],
+        "summary": "Storage Usage",
+        "description": "Сколько места занимают видео в хранилище и какой у него потолок (любая роль).",
+        "operationId": "storage_usage_api_media_storage_get",
+        "parameters": [
+          {
+            "name": "access_token",
+            "in": "cookie",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Access Token"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorageOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/media/{external_id}": {
       "get": {
         "tags": [
@@ -2446,6 +2496,56 @@
                 }
               }
             }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "workers"
+        ],
+        "summary": "Delete Worker",
+        "description": "Удаляет запись агента (только admin). Работающего (online) агента удалить нельзя: сначала\nостановите службу на его сервере или отключите его. Видео и результаты остаются.",
+        "operationId": "delete_worker_api_workers__worker_id__delete",
+        "parameters": [
+          {
+            "name": "worker_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Worker Id"
+            }
+          },
+          {
+            "name": "access_token",
+            "in": "cookie",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Access Token"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
           },
           "422": {
             "description": "Validation Error",
@@ -5761,6 +5861,38 @@
           "failed"
         ],
         "title": "ServerStatus"
+      },
+      "StorageOut": {
+        "properties": {
+          "used_bytes": {
+            "type": "integer",
+            "title": "Used Bytes"
+          },
+          "total_bytes": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Total Bytes"
+          },
+          "videos": {
+            "type": "integer",
+            "title": "Videos"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "used_bytes",
+          "total_bytes",
+          "videos"
+        ],
+        "title": "StorageOut",
+        "description": "Занятое место в хранилище видео: по размерам видео из каталога (превью не считаются)."
       },
       "TrustHostKeyRequest": {
         "properties": {

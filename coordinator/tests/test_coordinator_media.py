@@ -388,3 +388,37 @@ async def test_a_stored_video_is_not_listed_twice_as_unavailable(api: Api) -> No
     await add_video(api, second, 9_970_003, "Twice", uploaded=False)  # ещё одна запись без заливки
     page = await search(api, q="Twice", available="false")
     assert page["total"] == 1 and page["items"][0]["available"] is True  # type: ignore[index]
+
+
+# --- занятое место в хранилище -----------------------------------------------------------------
+
+
+async def storage(api: Api) -> dict[str, object]:
+    response = await api.client.get("/api/media/storage")
+    assert response.status_code == 200, response.text
+    return response.json()  # type: ignore[no-any-return]
+
+
+async def test_storage_counts_only_videos_that_are_in_the_bucket(api: Api) -> None:
+    before = await storage(api)
+    job = await make_job(api)
+    await add_video(api, job, 9_400_001, "Stored one")
+    await add_video(api, job, 9_400_002, "Stored two")
+    await add_video(api, job, 9_400_003, "Still on the agent", uploaded=False)
+    after = await storage(api)
+    assert after["videos"] == before["videos"] + 2  # type: ignore[operator]
+    assert after["used_bytes"] == before["used_bytes"] + 2000  # type: ignore[operator]
+
+
+async def test_storage_total_comes_from_the_bucket_limit(api: Api) -> None:
+    api.app.state.settings.s3_bucket_max_gb = 80
+    assert (await storage(api))["total_bytes"] == 80 * 1024**3
+    api.app.state.settings.s3_bucket_max_gb = None
+    assert (await storage(api))["total_bytes"] is None  # потолок неизвестен: без процентов
+
+
+async def test_any_role_reads_the_storage_but_an_anonymous_visitor_does_not(api: Api) -> None:
+    await sign_in(api, "storage-viewer", ("viewer",))
+    assert (await api.client.get("/api/media/storage")).status_code == 200
+    anonymous(api)
+    assert (await api.client.get("/api/media/storage")).status_code == 401

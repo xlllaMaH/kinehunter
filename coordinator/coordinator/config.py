@@ -81,6 +81,9 @@ class Settings(BaseSettings):
     s3_read_secret: SecretStr | None = None
     # Сколько живёт ссылка на просмотр
     s3_presign_ttl_s: int = Field(default=3600, ge=60, le=86400)
+    # Потолок бакета, ГБ (тот же S3_BUCKET_MAX_GB, что у garage-init): знаменатель полоски
+    # «хранилище занято» в боковой панели. Пусто: потолок неизвестен, полоска без процентов.
+    s3_bucket_max_gb: int | None = Field(default=None, ge=1)
     # Заливка у агентов, развёрнутых по SSH (11.13): им передаётся агентский ключ, а ходят они через
     # nginx (`{AGENT_COORDINATOR_URL}/s3`). Включается флагом: без него (стенд без Garage) агенты на
     # серверах заливать не пытаются.
@@ -155,6 +158,11 @@ class Settings(BaseSettings):
             "MIN_FREE_SPACE_MB": self.agent_min_free_space_mb,
         }
         return {key: str(value) for key, value in raw.items() if value not in ("", None)}
+
+    @field_validator("s3_bucket_max_gb", mode="before")
+    @classmethod
+    def _empty_bucket_limit_is_unset(cls, value: object) -> object:
+        return None if isinstance(value, str) and not value.strip() else value
 
     @field_validator("credentials_key", "s3_read_secret", "s3_agent_secret", mode="before")
     @classmethod

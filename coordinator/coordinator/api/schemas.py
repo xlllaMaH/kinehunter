@@ -127,6 +127,14 @@ class MediaPage(ApiModel):
     offset: int
 
 
+class StorageOut(ApiModel):
+    """Занятое место в хранилище видео: по размерам видео из каталога (превью не считаются)."""
+
+    used_bytes: int
+    total_bytes: int | None  # None: потолок бакета неизвестен
+    videos: int
+
+
 class MediaPlayOut(ApiModel):
     """Ссылка на просмотр: относительная (`/s3/...`), браузер берёт её от адреса страницы."""
 

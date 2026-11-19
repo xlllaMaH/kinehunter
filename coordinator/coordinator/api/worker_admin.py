@@ -1,6 +1,6 @@
 """API агентов для фронта: список и управление (6.12). Агентские запросы лежат в workers.py."""
 
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, Request, status
 from sqlalchemy import select
 
 from coordinator.api.deps import RequireAdmin, RequireOperator, RequireViewer, SessionDep
@@ -56,6 +56,18 @@ async def patch_worker(
     except workers_service.WorkerValidationError as exc:
         raise ApiError(422, "invalid_worker", str(exc)) from exc
     return await _out(request, worker)
+
+
+@router.delete("/{worker_id}", dependencies=[RequireAdmin], status_code=status.HTTP_204_NO_CONTENT)
+async def delete_worker(worker_id: int, session: SessionDep) -> None:
+    """Удаляет запись агента (только admin). Работающего (online) агента удалить нельзя: сначала
+    остановите службу на его сервере или отключите его. Видео и результаты остаются."""
+    try:
+        await workers_service.delete_worker(session, worker_id)
+    except workers_service.WorkerNotFoundError as exc:
+        raise ApiError(404, "worker_not_found", str(exc)) from exc
+    except workers_service.WorkerConflictError as exc:
+        raise ApiError(409, "worker_online", str(exc)) from exc
 
 
 @router.post(
