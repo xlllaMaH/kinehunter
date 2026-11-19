@@ -18,6 +18,11 @@ for name in POSTGRES_USER POSTGRES_PASSWORD POSTGRES_DB JWT_SECRET ADMIN_PASSWOR
   [[ -n "$(value "$name")" ]] || fail "в $ENV_FILE пусто или нет $name"
 done
 
+# Без адреса сайта в .env пустое поле в форме «Добавить сервер» дало бы агенту мок (его на сервере нет)
+for name in AGENT_TARGET_BASE_URL AGENT_ALLOWED_TARGET_HOSTS; do
+  [[ -n "$(value "$name")" ]] || fail "в $ENV_FILE нет $name. Допиши: AGENT_TARGET_BASE_URL=https://kinescope.io и AGENT_ALLOWED_TARGET_HOSTS=kinescope.io,*.kinescopecdn.net (и по желанию AGENT_DOWNLOAD_MAX_HEIGHT=144, AGENT_STORAGE_LIMIT_MB=18000, AGENT_MIN_FREE_SPACE_MB=4000)"
+done
+
 [[ "$(value ADMIN_PASSWORD)" != "change-me" ]] || fail "ADMIN_PASSWORD это заглушка из .env.example"
 [[ "$(value POSTGRES_PASSWORD)" != "change-me" ]] || fail "POSTGRES_PASSWORD это заглушка"
 [[ "$(value JWT_SECRET | wc -c)" -ge 33 ]] || fail "JWT_SECRET короче 32 символов"
