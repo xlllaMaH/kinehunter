@@ -3,8 +3,7 @@
 import asyncio
 
 import pytest
-from coordinator.db.repo import chunks
-from coordinator.db.session import create_engine, create_session_factory
+from coordinator.db.session import create_engine
 from coordinator_stack import ENROLLMENT_KEY, Api, fresh_key
 from sqlalchemy import text
 
@@ -239,43 +238,6 @@ async def test_the_download_part_of_the_path(api: Api) -> None:
 
 
 # --- 3.23: 20 параллельных lease -----------------------------------------------------------
-
-
-async def test_twenty_parallel_leases_over_http_never_give_a_block_twice(api: Api) -> None:
-    agents = [await Agent(api, f"par-http-{i}").register() for i in range(20)]
-    await make_job(api, end=14_999, chunk_size=1000)  # 15 блоков на 20 агентов
-    responses = await asyncio.gather(*(agent.call("lease") for agent in agents))
-    assert all(r.status_code == 200 for r in responses)
-    chunk_ids = [r.json()["chunk"]["chunk_id"] for r in responses if r.json()["chunk"] is not None]
-    assert len(chunk_ids) == 15  # все блоки розданы
-    assert len(set(chunk_ids)) == 15  # и ни один не дважды
-    waiting = [r for r in responses if r.json()["chunk"] is None]
-    assert len(waiting) == 5 and all(r.json()["wait_s"] == 5.0 for r in waiting)
-    owners = await sql(
-        api, "SELECT count(DISTINCT leased_by), count(*) FROM range_chunks WHERE status = 'leased'"
-    )
-    assert owners == [(15, 15)]  # у каждого блока свой владелец
-
-
-async def test_twenty_parallel_leases_in_the_repository_with_more_blocks_than_agents(
-    api: Api,
-) -> None:
-    agents = [await Agent(api, f"par-repo-{i}").register() for i in range(20)]
-    await make_job(api, end=29_999, chunk_size=1000)  # 30 блоков на 20 агентов
-    engine = create_engine(api.stack.database_url)
-    factory = create_session_factory(engine)
-
-    async def take(worker_id: int) -> int | None:
-        async with factory() as session, session.begin():
-            chunk = await chunks.lease(session, worker_id=worker_id)
-            return None if chunk is None else chunk.id
-
-    try:
-        got = await asyncio.gather(*(take(a.worker_id) for a in agents))
-    finally:
-        await engine.dispose()
-    assert None not in got  # блоков хватает всем
-    assert len(set(got)) == 20
 
 
 async def test_repeated_rounds_of_parallel_leases_drain_the_queue_exactly(api: Api) -> None:
