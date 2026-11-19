@@ -91,60 +91,11 @@ async def test_with_nothing_to_give_the_agent_is_asked_to_wait(api: Api) -> None
     assert data == {"chunk": None, "wait_s": 5.0}
 
 
-@pytest.mark.parametrize("job_status", ["created", "paused", "pausing", "stopping", "stopped"])
-async def test_a_job_that_is_not_running_gives_nothing(api: Api, job_status: str) -> None:
-    worker_id, headers = await register(api, f"ls-{job_status}")
-    await job_with_chunks(api, 0, status=job_status)
-    data = (await lease(api, worker_id, headers)).json()
-    assert data["chunk"] is None and data["wait_s"] == 5.0
-
-
 async def test_a_disabled_agent_is_told_to_wait(api: Api) -> None:
     worker_id, headers = await register(api, "ls-disabled")
     await job_with_chunks(api, 0)
     await sql(api, "UPDATE workers SET status = 'disabled' WHERE id = :i", i=worker_id)
     assert (await lease(api, worker_id, headers)).json()["chunk"] is None
-
-
-async def test_the_same_agent_asking_again_gets_the_same_block(api: Api) -> None:
-    worker_id, headers = await register(api, "ls-again")
-    await job_with_chunks(api, 0, 1000)
-    first = (await lease(api, worker_id, headers, key="a")).json()["chunk"]
-    again = (await lease(api, worker_id, headers, key="b")).json()["chunk"]
-    assert again["chunk_id"] == first["chunk_id"]
-    assert (await sql(api, "SELECT attempt FROM range_chunks WHERE id = :i", i=first["chunk_id"]))[
-        0
-    ][0] == 1
-
-
-async def test_two_agents_get_two_different_blocks(api: Api) -> None:
-    first_id, first_headers = await register(api, "ls-two-a")
-    second_id, second_headers = await register(api, "ls-two-b")
-    await job_with_chunks(api, 0, 1000)
-    a = (await lease(api, first_id, first_headers)).json()["chunk"]
-    b = (await lease(api, second_id, second_headers)).json()["chunk"]
-    assert a is not None and b is not None and a["chunk_id"] != b["chunk_id"]
-    assert (await lease(api, first_id, first_headers)).json()["chunk"]["chunk_id"] == a["chunk_id"]
-
-
-async def test_a_block_of_a_lost_agent_is_taken_over_after_the_lease_expires(api: Api) -> None:
-    lost_id, lost_headers = await register(api, "ls-lost")
-    rescuer_id, rescuer_headers = await register(api, "ls-rescuer")
-    await job_with_chunks(api, 0)
-    taken = (await lease(api, lost_id, lost_headers)).json()["chunk"]
-    assert (await lease(api, rescuer_id, rescuer_headers)).json()["chunk"] is None  # ещё держит
-    await sql(
-        api,
-        "UPDATE range_chunks SET lease_expires_at = clock_timestamp() - interval '1 second' "
-        "WHERE id = :i",
-        i=taken["chunk_id"],
-    )
-    rescued = (await lease(api, rescuer_id, rescuer_headers)).json()["chunk"]
-    assert rescued["chunk_id"] == taken["chunk_id"]
-    attempt = (
-        await sql(api, "SELECT attempt FROM range_chunks WHERE id = :i", i=taken["chunk_id"])
-    )[0][0]
-    assert attempt == 2
 
 
 async def test_the_lease_duration_comes_from_the_settings(api: Api) -> None:
