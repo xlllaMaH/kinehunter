@@ -1438,7 +1438,7 @@ export interface components {
         };
         /**
          * ResourceSnapshot
-         * @description Снимок ресурсов агента (psutil, задача 4.04). Всё необязательное: агент шлёт, что смог.
+         * @description Снимок ресурсов агента (psutil). Всё необязательное: агент шлёт, что смог.
          */
         ResourceSnapshot: {
             /** Cpu Percent */

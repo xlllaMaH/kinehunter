@@ -10,6 +10,12 @@ if [[ "${DRY_RUN:-0}" != "1" && "$(id -u)" -ne 0 ]]; then
   exit 1
 fi
 
+MASTER_IP="${MASTER_IP:-}"
+if [[ -n "$MASTER_IP" && ! "$MASTER_IP" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+  echo "prepare-worker: MASTER_IP должен быть IPv4-адресом сервера координатора, а не $MASTER_IP" >&2
+  exit 2
+fi
+
 run apt-get update
 run apt-get install -y python3-venv ffmpeg curl ufw
 
@@ -23,7 +29,10 @@ else
 fi
 
 run ufw limit "${SSH_PORT}/tcp"
+if [[ -n "$MASTER_IP" ]]; then
+  run ufw allow from "$MASTER_IP" to any port 9101 proto tcp
+fi
 run ufw default deny incoming
 run ufw default allow outgoing
 run ufw --force enable
-log "готово: python3.12, ffmpeg, входящие закрыты кроме ${SSH_PORT}/tcp"
+log "готово: python3.12, ffmpeg, входящие закрыты кроме ${SSH_PORT}/tcp${MASTER_IP:+ и 9101/tcp для $MASTER_IP}"

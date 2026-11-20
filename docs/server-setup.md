@@ -153,9 +153,12 @@ docker-compose.yml -f docker-compose.server.yml --profile storage --profile obse
 ## 6. Grafana
 
 Адрес: `https://frolteam.ru/grafana/`, логин `admin`, пароль: `grep ^GRAFANA_ADMIN_PASSWORD= .env`.
-Дашборды (агенты, задание, логи) уже настроены из `deploy/grafana`. Prometheus на сервере собирает метрики
-координатора: состояние и heartbeat агентов видны, а метрик самих агентов (CPU, байты) там нет,
-потому что порты агентов закрыты. Логи координатора и остальных контейнеров `mst-node` лежат в Loki.
+Дашборды (агенты, задание, логи) уже настроены из `deploy/grafana`. Prometheus на сервере собирает
+метрики координатора и самих агентов: адреса агентов он берёт у координатора из страницы «Серверы»
+(развёрнутые серверы), метрики агент отдаёт на порту 9101. Чтобы графики по агентам заработали, порт
+9101 на каждом `wrk-node` должен быть открыт для адреса `mst-node` (шаг 7). Панелей node_exporter на
+серверах нет: сеть и диск агента берутся из метрик самого агента. Логи координатора и остальных
+контейнеров `mst-node` лежат в Loki.
 Запасной путь, если `/grafana/` не открывается: SSH-туннель
 `ssh -L 3000:127.0.0.1:3000 deploy@frolteam.ru` и `http://localhost:3000`.
 
@@ -165,12 +168,19 @@ docker-compose.yml -f docker-compose.server.yml --profile storage --profile obse
 
 ```bash
 scp deploy/server/prepare-worker.sh deploy@<адрес wrk-node-N>:~/     # со своего ПК
-ssh -t deploy@<адрес wrk-node-N> "sudo bash ~/prepare-worker.sh"
+ssh -t deploy@<адрес wrk-node-N> "sudo MASTER_IP=<IP mst-node> bash ~/prepare-worker.sh"
 ```
 
-Скрипт ставит `python3-venv`, `ffmpeg`, `curl`, включает ufw (входящие закрыты, кроме SSH) и
-проверяет, что есть Python 3.12. Если системы разные, а Python старый, скрипт остановится с
-понятным сообщением.
+`<IP mst-node>` это IPv4-адрес главного сервера (`nslookup frolteam.ru`). Скрипт ставит
+`python3-venv`, `ffmpeg`, `curl`, включает ufw (входящие закрыты, кроме SSH и порта метрик 9101 только
+для `MASTER_IP`) и проверяет, что есть Python 3.12. Если системы разные, а Python старый, скрипт
+остановится с понятным сообщением.
+
+Если агент уже работает и нужно только открыть метрики (без переустановки), на каждом `wrk-node`:
+
+```bash
+sudo ufw allow from <IP mst-node> to any port 9101 proto tcp
+```
 
 ## 8. Подключение агентов через интерфейс
 

@@ -91,8 +91,26 @@ def test_grafana_serves_from_the_sub_path_that_nginx_proxies() -> None:
     assert "absolute_redirect off;" in redirect
 
 
-def test_prometheus_on_the_server_scrapes_only_what_it_can_reach() -> None:
-    jobs = {job["job_name"] for job in PROM["scrape_configs"]}
-    assert jobs == {"prometheus", "coordinator"}
+def test_prometheus_on_the_server_scrapes_the_coordinator_and_the_agents_it_discovers() -> None:
+    jobs = {job["job_name"]: job for job in PROM["scrape_configs"]}
+    assert set(jobs) == {"prometheus", "coordinator", "agent"}
+    discovery = jobs["agent"]["http_sd_configs"]
+    assert discovery[0]["url"] == "http://coordinator:8000/internal/prometheus/agents"
+    assert "static_configs" not in jobs["agent"]
+    block = NGINX[NGINX.index("location /internal/ {") :].split("}")[0]
+    assert "return 404;" in block
     mount = SERVICES["prometheus"]["volumes"][0]
     assert mount == "./deploy/prometheus/prometheus.server.yml:/etc/prometheus/prometheus.yml:ro"
+
+
+def test_the_server_dashboards_do_not_depend_on_node_exporter_and_show_zero_errors() -> None:
+    import json
+
+    dashboards = ROOT / "deploy" / "grafana" / "dashboards"
+    agents = json.loads((dashboards / "agents.json").read_text(encoding="utf-8"))
+    exprs = [t["expr"] for p in agents["panels"] for t in p.get("targets", [])]
+    assert not [e for e in exprs if e.startswith("node_") or "(rate(node_" in e]
+    assert "vd_agent_disk_used_bytes" in exprs
+    job = json.loads((dashboards / "job.json").read_text(encoding="utf-8"))
+    errors = [t["expr"] for p in job["panels"] for t in p.get("targets", []) if "5.." in t["expr"]]
+    assert errors and all(e.endswith(" or vector(0)") for e in errors)
