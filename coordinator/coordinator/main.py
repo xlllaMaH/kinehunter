@@ -16,6 +16,7 @@ from coordinator.api import (
     jobs,
     media,
     metrics,
+    prometheus_sd,
     servers,
     stream,
     terminal,
@@ -111,6 +112,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     application.middleware("http")(http_metrics_middleware)
     application.include_router(health.router)
     application.include_router(metrics.router)
+    application.include_router(prometheus_sd.router)
     application.include_router(audit.router)
     application.include_router(auth.router)
     application.include_router(jobs.router)

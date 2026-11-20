@@ -776,8 +776,8 @@
     {
       "id": 13,
       "type": "timeseries",
-      "title": "Сеть контейнера хоста (node_exporter)",
-      "description": "",
+      "title": "Трафик агента: скачано с сайта и залито в хранилище",
+      "description": "Скорость скачивания видео с сайта и заливки в Garage (метрики агента)",
       "gridPos": {
         "x": 0,
         "y": 28,
@@ -794,18 +794,18 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "sum by (worker) (rate(node_network_receive_bytes_total{device!~\"lo|veth.*\"}[1m]))",
+          "expr": "sum by (worker) (rate(vd_agent_download_bytes_total[1m]))",
           "refId": "A",
-          "legendFormat": "{{worker}} принято"
+          "legendFormat": "{{worker}} с сайта"
         },
         {
           "datasource": {
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "sum by (worker) (rate(node_network_transmit_bytes_total{device!~\"lo|veth.*\"}[1m]))",
+          "expr": "sum by (worker) (rate(vd_agent_upload_bytes_total[1m]))",
           "refId": "B",
-          "legendFormat": "{{worker}} отправлено"
+          "legendFormat": "{{worker}} в хранилище"
         }
       ],
       "fieldConfig": {
@@ -840,8 +840,8 @@
     {
       "id": 14,
       "type": "timeseries",
-      "title": "Занято на томе агента (node_exporter)",
-      "description": "Только там, где том смонтирован у node_exporter (worker-01, worker-02); хранилище worker-03 это tmpfs, его место смотрите на графике «Свободное место агента»",
+      "title": "Занято на диске агента под файлы",
+      "description": "Место под скачанные видео до заливки в хранилище (метрика агента)",
       "gridPos": {
         "x": 12,
         "y": 28,
@@ -858,7 +858,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "node_filesystem_size_bytes{mountpoint=\"/data\"} - node_filesystem_avail_bytes{mountpoint=\"/data\"}",
+          "expr": "vd_agent_disk_used_bytes",
           "refId": "A",
           "legendFormat": "{{worker}}"
         }

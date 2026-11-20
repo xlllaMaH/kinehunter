@@ -1,6 +1,6 @@
-# Prometheus на сервере (этап 12). Только то, что доступно внутри сети compose: сам Prometheus и
-# координатор. Агенты стоят на других серверах и их порты наружу закрыты, поэтому свои метрики они
-# не отдают сюда; состояние агентов (heartbeat, место, статус) видно по метрикам координатора.
+# Prometheus на сервере (этап 12, 13). Сам Prometheus, координатор и агенты на других серверах.
+# Адреса агентов берутся у координатора (страница «Серверы», внутренняя ручка), метрики агент
+# отдаёт на порту 9101, который на его сервере открыт только для адреса mst-node (ufw).
 global:
   scrape_interval: 15s
   scrape_timeout: 10s
@@ -18,3 +18,8 @@ scrape_configs:
     metrics_path: /metrics
     static_configs:
       - targets: ["coordinator:8000"]
+
+  - job_name: agent
+    http_sd_configs:
+      - url: http://coordinator:8000/internal/prometheus/agents
+        refresh_interval: 30s

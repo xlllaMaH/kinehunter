@@ -200,3 +200,28 @@ def test_preflight_demands_the_agent_site_defaults(tmp_path: Path) -> None:
     result = _bash(PREFLIGHT, env=env)
     assert result.returncode == 1
     assert "AGENT_TARGET_BASE_URL" in result.stderr
+
+
+PREPARE_WORKER = ROOT / "deploy" / "server" / "prepare-worker.sh"
+
+
+def test_prepare_worker_opens_the_metrics_port_only_for_the_master_ip() -> None:
+    result = _bash(PREPARE_WORKER, env={"DRY_RUN": "1", "MASTER_IP": "203.0.113.7"})
+    assert result.returncode == 0, result.stderr
+    out = result.stdout
+    assert "+ ufw allow from 203.0.113.7 to any port 9101 proto tcp" in out
+    assert out.index("port 9101") < out.index("ufw --force enable")  # правило до включения
+    assert "9101" in out.split("ufw default deny incoming")[0]
+
+
+def test_prepare_worker_keeps_the_metrics_port_closed_without_master_ip() -> None:
+    result = _bash(PREPARE_WORKER, env={"DRY_RUN": "1"})
+    assert result.returncode == 0, result.stderr
+    assert "9101" not in result.stdout
+
+
+@pytest.mark.parametrize("bad", ["frolteam.ru", "1.2.3", "1.2.3.4; rm", "0.0.0.0/0"])
+def test_prepare_worker_refuses_a_master_ip_that_is_not_an_ipv4_address(bad: str) -> None:
+    result = _bash(PREPARE_WORKER, env={"DRY_RUN": "1", "MASTER_IP": bad})
+    assert result.returncode == 2
+    assert "MASTER_IP" in result.stderr
