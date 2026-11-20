@@ -1,0 +1,201 @@
+"""Настройки координатора из переменных окружения. Секреты в коде не хранятся."""
+
+from functools import lru_cache
+from pathlib import Path
+from typing import Self
+from urllib.parse import urlsplit
+
+from pydantic import Field, SecretStr, field_validator, model_validator
+from pydantic_settings import BaseSettings, SettingsConfigDict
+from shared.config import HARD_MAX_RPS
+from shared.s3 import S3Config
+
+from coordinator.credentials import validate_key
+from coordinator.ssh.unit import S3Env
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(env_file=".env", extra="ignore")
+
+    database_url: SecretStr
+    redis_url: SecretStr = SecretStr("redis://localhost:6379/0")
+    agent_enrollment_key: SecretStr | None = None
+    heartbeat_interval_s: float = Field(default=5.0, gt=0)
+    lease_seconds: int = Field(default=30, gt=0)
+    chunk_max_attempts: int = Field(default=3, ge=1)
+    idempotency_ttl_s: int = Field(default=600, gt=0)
+    min_free_space_mb: int = Field(default=1024, ge=0)
+    lease_idle_wait_s: float = Field(default=5.0, gt=0)
+    total_rps: float = Field(default=30.0, gt=0, le=HARD_MAX_RPS)
+    token_rotation_grace_s: float = Field(default=12.0, gt=0)
+    jwt_secret: SecretStr | None = None
+    jwt_ttl_s: int = Field(default=1800, gt=0)
+    jwt_max_session_s: int = Field(default=28800, gt=0)
+    cookie_secure: bool = True
+    login_max_failures: int = Field(default=5, ge=1)
+    login_lockout_s: int = Field(default=300, gt=0)
+    credentials_key: SecretStr | None = None
+    agent_coordinator_url: str = "https://proxy:8443"
+    agent_ca_file: Path | None = Path("/certs/agent-ca.crt")
+    agent_dist_dir: Path = Path("/app/agent-dist")
+    agent_target_base_url: str = ""
+    agent_allowed_target_hosts: str = ""
+    agent_download_max_height: int | None = None
+    agent_storage_limit_mb: int | None = None
+    agent_min_free_space_mb: int | None = None
+    deploy_register_timeout_s: float = Field(default=90.0, gt=0)
+    s3_endpoint: str = ""
+    s3_bucket: str = "videos"
+    s3_region: str = "garage"
+    s3_read_key_id: str = ""
+    s3_read_secret: SecretStr | None = None
+    s3_presign_ttl_s: int = Field(default=3600, ge=60, le=86400)
+    s3_bucket_max_gb: int | None = Field(default=None, ge=1)
+    s3_agent_uploads: bool = False
+    s3_agent_key_id: str = ""
+    s3_agent_secret: SecretStr | None = None
+
+    log_level: str = "INFO"
+    configure_logs: bool = True
+    worker_state_ttl_s: int = Field(default=15, gt=0)
+    reaper_enabled: bool = True
+    reaper_interval_s: float = Field(default=5.0, gt=0)
+    worker_offline_after_missed: int = Field(default=2, ge=1)
+    download_stale_s: float = Field(default=60.0, gt=0)
+    download_max_attempts: int = Field(default=3, ge=1)
+    orphan_found_after_s: float = Field(default=300.0, gt=0)
+    reaper_startup_grace_s: float = Field(default=15.0, ge=0)
+
+    producer_enabled: bool = True
+    producer_interval_s: float = Field(default=5.0, gt=0)
+    producer_reserve_per_agent: int = Field(default=2, ge=1)
+
+    lifecycle_enabled: bool = True
+    lifecycle_interval_s: float = Field(default=2.0, gt=0)
+
+    aggregator_enabled: bool = True
+    aggregator_interval_s: float = Field(default=2.0, gt=0)
+
+    metrics_enabled: bool = True
+    metrics_interval_s: float = Field(default=30.0, gt=0)
+    metrics_retention_days: int = Field(default=7, ge=1)
+
+    @field_validator("s3_agent_uploads", mode="before")
+    @classmethod
+    def _empty_flag_is_off(cls, value: object) -> object:
+        return False if isinstance(value, str) and not value.strip() else value
+
+    @field_validator(
+        "agent_download_max_height",
+        "agent_storage_limit_mb",
+        "agent_min_free_space_mb",
+        mode="before",
+    )
+    @classmethod
+    def _empty_number_is_unset(cls, value: object) -> object:
+        return None if isinstance(value, str) and not value.strip() else value
+
+    @property
+    def agent_defaults(self) -> dict[str, str]:
+        """Заданные настройки по умолчанию для агентов в виде ключей agent.env."""
+        raw: dict[str, object] = {
+            "TARGET_BASE_URL": self.agent_target_base_url.strip(),
+            "ALLOWED_TARGET_HOSTS": self.agent_allowed_target_hosts.strip(),
+            "DOWNLOAD_MAX_HEIGHT": self.agent_download_max_height,
+            "STORAGE_LIMIT_MB": self.agent_storage_limit_mb,
+            "MIN_FREE_SPACE_MB": self.agent_min_free_space_mb,
+        }
+        return {key: str(value) for key, value in raw.items() if value not in ("", None)}
+
+    @field_validator("s3_bucket_max_gb", mode="before")
+    @classmethod
+    def _empty_bucket_limit_is_unset(cls, value: object) -> object:
+        return None if isinstance(value, str) and not value.strip() else value
+
+    @field_validator("credentials_key", "s3_read_secret", "s3_agent_secret", mode="before")
+    @classmethod
+    def _empty_key_is_unset(cls, value: object) -> object:
+        return None if isinstance(value, str) and not value.strip() else value
+
+    @property
+    def s3(self) -> S3Config | None:
+        """Настройки подписи ссылок; None, пока хранилище не настроено."""
+        if not (self.s3_endpoint and self.s3_read_key_id and self.s3_read_secret):
+            return None
+        return S3Config(
+            endpoint=self.s3_endpoint,
+            bucket=self.s3_bucket,
+            access_key=self.s3_read_key_id,
+            secret_key=self.s3_read_secret.get_secret_value(),
+            region=self.s3_region,
+        )
+
+    @property
+    def s3_admin(self) -> S3Config | None:
+        """Доступ на запись для удаления видео: внутренний адрес и агентский ключ."""
+        if not (self.s3_endpoint and self.s3_agent_key_id and self.s3_agent_secret):
+            return None
+        return S3Config(
+            endpoint=self.s3_endpoint,
+            bucket=self.s3_bucket,
+            access_key=self.s3_agent_key_id,
+            secret_key=self.s3_agent_secret.get_secret_value(),
+            region=self.s3_region,
+        )
+
+    @property
+    def agent_s3(self) -> S3Env | None:
+        """Настройки заливки для агента на сервере; None, если выключено или не хватает данных."""
+        if not (
+            self.s3_agent_uploads
+            and self.s3_endpoint
+            and self.s3_agent_key_id
+            and self.s3_agent_secret
+        ):
+            return None
+        return S3Env(
+            endpoint=self.agent_coordinator_url.rstrip("/") + "/s3",
+            bucket=self.s3_bucket,
+            access_key=self.s3_agent_key_id,
+            secret_key=self.s3_agent_secret.get_secret_value(),
+            region=self.s3_region,
+            sign_host=urlsplit(self.s3_endpoint).netloc,
+        )
+
+    @property
+    def min_free_bytes(self) -> int:
+        return self.min_free_space_mb * 1024 * 1024
+
+    @property
+    def worker_offline_after_s(self) -> float:
+        return self.heartbeat_interval_s * self.worker_offline_after_missed
+
+    @model_validator(mode="after")
+    def _check_urls(self) -> Self:
+        if not self.database_url.get_secret_value().startswith("postgresql+asyncpg://"):
+            raise ValueError("DATABASE_URL must start with postgresql+asyncpg://")
+        if not self.redis_url.get_secret_value().startswith(("redis://", "rediss://")):
+            raise ValueError("REDIS_URL must start with redis:// or rediss://")
+        if self.jwt_secret is not None:
+            secret = self.jwt_secret.get_secret_value()
+            if len(secret) < 32:
+                raise ValueError("JWT_SECRET must be at least 32 characters")
+            if secret.startswith("change-me"):
+                raise ValueError("JWT_SECRET is still the placeholder from .env.example")
+        if self.credentials_key is not None:
+            validate_key(self.credentials_key.get_secret_value())
+        if self.jwt_max_session_s < self.jwt_ttl_s:
+            raise ValueError("JWT_MAX_SESSION_S must not be less than JWT_TTL_S")
+        if (
+            self.agent_enrollment_key is not None
+            and not self.agent_enrollment_key.get_secret_value()
+        ):
+            raise ValueError(
+                "AGENT_ENROLLMENT_KEY must not be empty (unset it to disable register)"
+            )
+        return self
+
+
+@lru_cache
+def get_settings() -> Settings:
+    return Settings()  # type: ignore[call-arg]  # database_url приходит из env

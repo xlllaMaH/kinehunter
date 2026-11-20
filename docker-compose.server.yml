@@ -1,0 +1,54 @@
+
+services:
+  postgres:
+    ports: !reset []
+
+  redis:
+    ports: !reset []
+
+  proxy:
+    ports: !override
+      - "${HTTPS_PORT:-443}:8443"
+
+  coordinator:
+    environment:
+      AGENT_COORDINATOR_URL: ${SERVER_URL:?задай SERVER_URL в .env, например https://frolteam.ru}
+      S3_AGENT_UPLOADS: "true"
+      MIN_FREE_SPACE_MB: ${MIN_FREE_SPACE_MB:-4000}
+      AGENT_TARGET_BASE_URL: ${AGENT_TARGET_BASE_URL:-}
+      AGENT_ALLOWED_TARGET_HOSTS: ${AGENT_ALLOWED_TARGET_HOSTS:-}
+      AGENT_DOWNLOAD_MAX_HEIGHT: ${AGENT_DOWNLOAD_MAX_HEIGHT:-}
+      AGENT_STORAGE_LIMIT_MB: ${AGENT_STORAGE_LIMIT_MB:-}
+      AGENT_MIN_FREE_SPACE_MB: ${AGENT_MIN_FREE_SPACE_MB:-}
+
+  mock-origin:
+    profiles: !override [stand]
+  toxiproxy:
+    profiles: !override [stand]
+  worker-01:
+    profiles: !override [stand]
+  worker-02:
+    profiles: !override [stand]
+  worker-03:
+    profiles: !override [stand]
+  node-exporter-01:
+    profiles: !override [stand]
+  node-exporter-02:
+    profiles: !override [stand]
+  node-exporter-03:
+    profiles: !override [stand]
+  host-01:
+    profiles: !override [stand]
+  host-02:
+    profiles: !override [stand]
+  host-03:
+    profiles: !override [stand]
+
+  prometheus:
+    volumes:
+      - ./deploy/prometheus/prometheus.server.yml:/etc/prometheus/prometheus.yml:ro
+
+  grafana:
+    environment:
+      GF_SERVER_ROOT_URL: ${SERVER_URL:?задай SERVER_URL в .env}/grafana/
+      GF_SERVER_SERVE_FROM_SUB_PATH: "true"
