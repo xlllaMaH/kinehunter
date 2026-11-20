@@ -1025,7 +1025,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "sum(rate(vd_http_requests_total{status=~\"5..\"}[1m]))",
+          "expr": "sum(rate(vd_http_requests_total{status=~\"5..\"}[1m])) or vector(0)",
           "refId": "A",
           "legendFormat": "5xx"
         }
