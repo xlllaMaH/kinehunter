@@ -104,7 +104,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             await redis.aclose()
             await engine.dispose()
 
-    application = FastAPI(title="Video discovery coordinator", lifespan=lifespan)
+    application = FastAPI(title="KineHunter coordinator", lifespan=lifespan)
     errors.install(application)
     application.middleware("http")(audit_middleware)
     application.middleware("http")(http_metrics_middleware)

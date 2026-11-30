@@ -35,7 +35,7 @@ def main() -> None:
     text = "\n".join(
         line for line in text.splitlines() if line.strip() not in {f"{n}=" for n in empty}
     )
-    lines = ["", "# Хранилище Garage (этап 11): создано make s3-env, не публикуй"]
+    lines = ["", "# Хранилище Garage: создано make s3-env, не публикуй"]
     lines += [f"{name}={GENERATORS[name]()}" for name in missing]
     path.write_text(text.rstrip("\n") + "\n" + "\n".join(lines) + "\n", encoding="utf-8")
     print("добавлено в .env:", ", ".join(missing))  # noqa: T201

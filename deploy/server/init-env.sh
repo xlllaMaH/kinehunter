@@ -19,7 +19,7 @@ fernet() { openssl rand -base64 32 | tr '+/' '-_' | tr -d '\n'; }
 
 umask 077
 {
-  echo "# Сервер (этап 12), создан deploy/server/init-env.sh. Не публикуй, в git не попадает."
+  echo "# Сервер: файл создан deploy/server/init-env.sh. Не публикуй, в git не попадает."
   echo "SERVER_URL=https://$HOST"
   echo "CERT_HOSTS=$HOST"
   echo "HTTPS_PORT=443"

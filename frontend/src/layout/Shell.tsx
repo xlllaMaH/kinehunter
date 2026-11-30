@@ -65,11 +65,8 @@ export function Shell() {
         <Group h="100%" px="md" justify="space-between" wrap="nowrap">
           <Group wrap="nowrap">
             <Burger opened={opened} onClick={toggle} hiddenFrom="sm" size="sm" aria-label="Меню" />
-            <Title order={4} lineClamp={1} visibleFrom="sm">
-              Поиск и скачивание видео
-            </Title>
-            <Title order={4} hiddenFrom="sm">
-              Видео
+            <Title order={4} lineClamp={1}>
+              KineHunter
             </Title>
           </Group>
           <Group gap="xs" wrap="nowrap" style={{ flexShrink: 0 }}>

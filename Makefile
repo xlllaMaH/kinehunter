@@ -88,7 +88,7 @@ ssh-keys: ## Создать SSH-ключ координатора для дем�
 up-hosts: ssh-keys ## Поднять демо-хосты host-01..03 для деплоя агента по SSH (профиль ssh-hosts)
 	docker compose --profile ssh-hosts up -d --wait host-01 host-02 host-03
 
-e2e-ssh: .env ssh-keys ## Приёмка этапа 9: деплой агентов на host-01..03 и задание на них (нужны make up-hosts и CREDENTIALS_KEY в .env); ARGS=--keep оставляет серверы
+e2e-ssh: .env ssh-keys ## Приёмка: деплой агентов по SSH на host-01..03 и задание на них (нужны make up-hosts и CREDENTIALS_KEY в .env); ARGS=--keep оставляет серверы
 	MSYS_NO_PATHCONV=1 TARGET_BASE_URL= docker compose exec -T coordinator sh -c 'cat > /tmp/e2e_ssh.py' < scripts/e2e_ssh.py
 	MSYS_NO_PATHCONV=1 TARGET_BASE_URL= docker compose exec -T coordinator sh -c 'cat > /tmp/e2e_key && chmod 600 /tmp/e2e_key' < deploy/ssh/id_ed25519
 	MSYS_NO_PATHCONV=1 TARGET_BASE_URL= docker compose exec -T coordinator python /tmp/e2e_ssh.py $(ARGS); status=$$?; MSYS_NO_PATHCONV=1 TARGET_BASE_URL= docker compose exec -T coordinator rm -f /tmp/e2e_key /tmp/e2e_ssh.py; exit $$status
@@ -148,7 +148,7 @@ migrate: .env ## Применить миграции Alembic (alembic upgrade he
 seed: .env ## Создать роли, admin и агентов из stand.yaml (идемпотентно)
 	set -a && . ./.env && set +a && cd coordinator && STAND_FILE=../stand.yaml uv run python -m coordinator.seed
 
-e2e: .env ## Итоговая проверка MVP-1 против поднятого стенда (make up && make seed)
+e2e: .env ## Сквозная проверка против поднятого стенда (make up && make seed)
 	set -a && . ./.env && set +a && cd coordinator && uv run python ../scripts/e2e_mvp1.py
 
 stop-worker-02: ## Обрушить worker-02 как отказ: SIGKILL без последнего progress, блок вернётся по истечении аренды
@@ -157,5 +157,5 @@ stop-worker-02: ## Обрушить worker-02 как отказ: SIGKILL без 
 start-worker-02: .env ## Вернуть worker-02 после отказа (данные его тома сохраняются)
 	docker compose up -d --wait worker-02
 
-e2e2: .env ## Приёмка MVP-2 на стенде (5.26-5.31, минуты): make e2e2 ARGS="kill-agent storm"
+e2e2: .env ## Проверка отказоустойчивости на стенде (несколько минут): make e2e2 ARGS="kill-agent storm"
 	set -a && . ./.env && set +a && cd coordinator && uv run python ../scripts/e2e_mvp2.py $(ARGS)
